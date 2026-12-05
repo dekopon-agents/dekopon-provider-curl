@@ -206,8 +206,9 @@ sent to.
 
 ## Build and acceptance
 
-Release bytes use the toolchain pinned in `rust-toolchain.toml` (Rust 1.98.1) and wasm-tools
-1.259.0, which is also the MSRV. The build targets only `wasm32-unknown-unknown`, componentizes,
+The Rust toolchain and MSRV are both 1.98.1. CI and local builds using the current shared
+workflows use wasm-tools 1.264.0. The SHA-pinned release workflow still uses wasm-tools 1.259.0.
+The build targets only `wasm32-unknown-unknown`, componentizes,
 validates, enforces 512 KiB, and writes a checksum sidecar; `wasm32-wasip2` is forbidden. Build,
 lint, dependency-policy, and component checks all run through the shared
 [`dekopon-agents/provider-workflows`](https://github.com/dekopon-agents/provider-workflows) CI
