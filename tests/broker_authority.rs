@@ -121,6 +121,7 @@ async fn cedar_denies_before_http_and_exact_get_is_audited_without_payload() {
     ) when { context.agent == "curl-test" && context.via == "gateway" };"#;
     let constraints = ConstraintSet {
         route: CapabilityRoute::Generic,
+        egress_profile: None,
         provider: "curl".parse().unwrap(),
         effect: EffectKind::ReadOnly,
         risk: dekopon_core::RiskLevel::Medium,

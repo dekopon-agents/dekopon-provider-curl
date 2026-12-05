@@ -179,6 +179,7 @@ async fn broker(
     );
     let constraints = ConstraintSet {
         route: CapabilityRoute::Generic,
+        egress_profile: None,
         provider: "curl".parse().unwrap(),
         effect: EffectKind::ReadOnly,
         risk: dekopon_core::RiskLevel::Medium,

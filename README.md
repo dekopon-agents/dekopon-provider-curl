@@ -1,7 +1,7 @@
 # dekopon-provider-curl
 
 A production-bounded HTTP GET provider for
-[Dekopon](https://github.com/dekopon-agents/dekopon) core 0.83.0, pinned to published crates.
+[Dekopon](https://github.com/dekopon-agents/dekopon) core 0.106.0, pinned to published crates.
 
 | Manifest field | Value |
 |---|---|
