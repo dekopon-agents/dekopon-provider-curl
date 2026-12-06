@@ -11,7 +11,7 @@ concurrency:
 
 jobs:
   release:
-    uses: dekopon-agents/provider-workflows/.github/workflows/release.yml@2033d4c7ef345bdf640204d53a36d4108ffadeba
+    uses: dekopon-agents/provider-workflows/.github/workflows/release.yml@233f1adff6216302f675c693a26c301ff76ebc66
     permissions:
       contents: write
       id-token: write
