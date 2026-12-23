@@ -96,8 +96,10 @@ to the broker—this guest intentionally does not duplicate its WHATWG parser or
 The guest sends one buffered HTTP request, checks status and the 262,144-byte body ceiling, then
 writes the response body byte-for-byte to stdout; there is no JSON envelope, UTF-8 conversion, or
 newline. Redirects (3xx) are returned as data without being followed. HTTP statuses 400 and above
-produce status 22 and **no body output**. Oversized bodies produce a typed `response-too-large`
-refusal with no body output. The broker's effective Pi GET/HEAD grant is 256 KiB, not its global
+produce status 22 and **no body output**. When no answer comes, the exit status is upstream
+curl's: 6 when the host name does not resolve, 7 when the connection fails, and 35 when TLS fails,
+a bad certificate included. Other broker HTTP failures exit 1. Oversized bodies produce a typed
+`response-too-large` refusal with no body output. The broker's effective Pi GET/HEAD grant is 256 KiB, not its global
 12 MiB ceiling; it also enforces response, request, time, and output limits and scans injected
 credentials. The request bound remains 32,768 bytes. Large or streaming responses are not
 supported: use an explicitly designed asset-backed provider instead of raising this grant.
@@ -192,7 +194,7 @@ This provider is not general curl and intentionally provides none of the followi
 - compression negotiation, decompression, content decoding, or archive handling;
 - TLS bypass, custom CA/client certificates, or plaintext non-loopback HTTP;
 - caller-controlled Host, User-Agent, authorization, hop-by-hop, or arbitrary extension headers;
-- progress output, general curl exit-code emulation (except HTTP 22 and closed-pipe 141), formatting, or raw wire response headers;
+- progress output, general curl exit-code emulation (except 6, 7, 22, 35 and closed-pipe 141), formatting, or raw wire response headers;
 - path/query-aware Cedar policy, a second URL library for authorization, redirects-as-navigation,
   or a claim that GET is side-effect-free;
 - WASI, sockets, JS interop, clocks, randomness, environment access, or network-dependent tests;

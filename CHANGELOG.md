@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- A request that gets no answer says why, with upstream curl's words and exit status: `curl: (6) Could not resolve host`, `curl: (7) Failed to connect` or `curl: (35) TLS connect error`. Any other unlisted broker failure still exits 1 and now names its code, such as `broker HTTP request failed (protocol)`.
+
 ## [0.6.3] - 2026-12-06
 
 ### Changed

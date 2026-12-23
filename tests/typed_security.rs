@@ -46,36 +46,53 @@ impl Port for FailingHttp {
 #[test]
 fn every_http_error_class_has_a_fixed_redacted_exit_and_no_retry() {
     let cases = [
-        (HttpErrorCode::Denied, "broker HTTP request was denied"),
+        (HttpErrorCode::Denied, 1, "broker HTTP request was denied"),
         (
             HttpErrorCode::HostCallLimit,
+            1,
             "broker HTTP request was denied",
         ),
         (
             HttpErrorCode::RequestTooLarge,
+            1,
             "broker HTTP request exceeded its limit",
         ),
         (
             HttpErrorCode::ResponseTooLarge,
+            1,
             "broker HTTP response exceeded its limit",
         ),
-        (HttpErrorCode::Timeout, "broker HTTP request timed out"),
+        (HttpErrorCode::Timeout, 1, "broker HTTP request timed out"),
         (
             HttpErrorCode::InvalidUri,
+            1,
             "URI does not match the curl.get policy",
         ),
         (
             HttpErrorCode::InvalidHeader,
+            1,
             "request headers do not match the curl.get policy",
         ),
-        (HttpErrorCode::InvalidMethod, "broker HTTP request failed"),
-        (HttpErrorCode::Dns, "broker HTTP request failed"),
-        (HttpErrorCode::Connect, "broker HTTP request failed"),
-        (HttpErrorCode::Tls, "broker HTTP request failed"),
-        (HttpErrorCode::Protocol, "broker HTTP request failed"),
-        (HttpErrorCode::Internal, "broker HTTP request failed"),
+        (
+            HttpErrorCode::InvalidMethod,
+            1,
+            "broker HTTP request failed (invalid-method)",
+        ),
+        (HttpErrorCode::Dns, 6, "curl: (6) Could not resolve host"),
+        (HttpErrorCode::Connect, 7, "curl: (7) Failed to connect"),
+        (HttpErrorCode::Tls, 35, "curl: (35) TLS connect error"),
+        (
+            HttpErrorCode::Protocol,
+            1,
+            "broker HTTP request failed (protocol)",
+        ),
+        (
+            HttpErrorCode::Internal,
+            1,
+            "broker HTTP request failed (internal)",
+        ),
     ];
-    for (code, message) in cases {
+    for (code, status, message) in cases {
         let calls = Arc::new(AtomicUsize::new(0));
         let exit = provider::with_port(
             FailingHttp {
@@ -94,7 +111,7 @@ fn every_http_error_class_has_a_fixed_redacted_exit_and_no_retry() {
             },
         );
         assert_eq!(calls.load(Ordering::SeqCst), 1, "{code:?}");
-        assert_eq!(exit.status, 1, "{code:?}");
+        assert_eq!(exit.status, status, "{code:?}");
         assert_eq!(exit.stderr.trim_end(), message, "{code:?}");
         assert!(!exit.stderr.contains("SECRET-SENTINEL"), "{code:?}");
     }

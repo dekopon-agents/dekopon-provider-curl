@@ -257,6 +257,40 @@ async fn response_timeout_and_overflow_are_terminal_without_partial_stdout() {
     server.join().unwrap();
 }
 #[tokio::test(flavor = "multi_thread")]
+async fn a_refused_connection_exits_7_without_naming_the_address() {
+    let registry = BrokerProviderRegistry::load([component()], BrokerHostLimits::default())
+        .await
+        .unwrap();
+    // Bind for a free port, then close it, so the broker's own connect is refused.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = listener.local_addr().unwrap().to_string();
+    drop(listener);
+    let (assets, mut peer) = streams();
+    let failure = registry
+        .invoke(
+            authorized(
+                "host-refused",
+                json!({"uri":format!("http://{host}/")}),
+                constraints(&host),
+            ),
+            None,
+            assets,
+        )
+        .await
+        .expect_err("nothing listens there");
+    assert!(
+        matches!(
+            failure.error.as_ref(),
+            BrokerHostError::ProviderFailure { status: 7, stderr, .. }
+                if stderr.trim_end() == "curl: (7) Failed to connect"
+        ),
+        "{failure:?}"
+    );
+    let mut bytes = Vec::new();
+    peer.read_to_end(&mut bytes).unwrap();
+    assert!(bytes.is_empty());
+}
+#[tokio::test(flavor = "multi_thread")]
 async fn broker_checks_response_header_aggregate_boundary_and_malformed_wire() {
     assert_eq!(BrokerHostLimits::default().max_http_header_bytes, 65_536);
     // Real HTTP/1 parsers can reject a >64 KiB wire header block before it reaches

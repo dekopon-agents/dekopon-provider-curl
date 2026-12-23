@@ -108,6 +108,13 @@ impl CurlError {
             message: message.into(),
         }
     }
+    /// No answer came: `exit` is upstream curl's own exit code for the cause.
+    fn no_answer(exit: u8, message: &'static str) -> Self {
+        Self {
+            code: Code::new("http-failed").exiting(exit),
+            message: message.into(),
+        }
+    }
     fn http_status(status: u16) -> Self {
         Self {
             code: Code::new("http-status").exiting(22),
@@ -280,7 +287,14 @@ fn map_http_error(error: HttpError) -> CurlError {
             "invalid-header",
             "request headers do not match the curl.get policy",
         ),
-        _ => CurlError::new("http-failed", "broker HTTP request failed"),
+        HttpErrorCode::Dns => CurlError::no_answer(6, "curl: (6) Could not resolve host"),
+        HttpErrorCode::Connect => CurlError::no_answer(7, "curl: (7) Failed to connect"),
+        HttpErrorCode::Tls => CurlError::no_answer(35, "curl: (35) TLS connect error"),
+        // Name the code, never `error.message`: that text can carry an address or a body.
+        code => CurlError {
+            code: Code::new("http-failed"),
+            message: format!("broker HTTP request failed ({code})").into(),
+        },
     }
 }
 
