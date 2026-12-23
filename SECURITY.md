@@ -27,9 +27,10 @@ any argv. A DRN with no matching binding is refused before any HTTP call, and a 
 credential flag is a fixed sentence that never echoes the value. An authenticated GET returns
 exactly the content the credential unlocked, so bind a secret to the narrowest path that works.
 
-Supported constraint sets still contain neither `credential` nor `credentialByAgent`: generic
-credential injection over an arbitrary allowed path can reflect the credential in its response,
-which is the failure a binding's exact path exists to prevent. The provider also rejects
+The owner may instead give an agent a default login, which needs no flag and no `secret.use`
+statement to write. It needs the same binding, and a call outside the binding is denied. A login
+with no binding is refused: sent to an arbitrary allowed path, it could be reflected in the
+response, which is the failure a binding's path exists to prevent. The provider also rejects
 caller-controlled authorization, cookies, tokens, and credential fields in its input.
 
 Responses are untrusted byte strings. They can contain secrets, malicious formats, or prompt
