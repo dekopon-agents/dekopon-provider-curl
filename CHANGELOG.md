@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-23
+
 ### Changed
 
 - A request that gets no answer says why, with upstream curl's words and exit status: `curl: (6) Could not resolve host`, `curl: (7) Failed to connect` or `curl: (35) TLS connect error`. Any other unlisted broker failure still exits 1 and now names its code, such as `broker HTTP request failed (protocol)`.
