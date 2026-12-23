@@ -23,37 +23,17 @@ and pinning, response limits, and transport.
 
 Any host that does not link that import—an empty Wasmtime linker, or any direct non-broker
 host—refuses the component. That is expected, not an installation error. Configure the component in
-`dekopon-brokerd`, an exact constraint set, and a separate Cedar grant. See
-[`examples/broker.yaml`](examples/broker.yaml) and [`examples/policies.cedar`](examples/policies.cedar).
-
-Supported v0.6.0 constraints are:
-
-```yaml
-constraintSets:
-  curl.get:
-    provider: curl
-    effect: read-only
-    risk: Medium
-    constraints:
-      timeoutMs: 10000
-      http:
-        allowedHosts: [operator-selected-exact-authorities]
-        allowedMethods: [GET]
-        maxRequests: 1
-        maxRequestBytes: 32768
-        maxResponseBytes: 262144
-        allowPlaintextLoopback: false
-```
-
-There must be no `credential` or `credentialByAgent`. A caller-named DRN is a different mechanism
-with its own policy and its own owner-authored binding; see [Credentials](#credentials). The broker's current per-request and host resource limits remain authoritative.
+`dekopon-brokerd` with the `curl` block in [`examples/broker.yaml`](examples/broker.yaml), which
+holds the supported limits, and a separate Cedar grant from
+[`examples/policies.cedar`](examples/policies.cedar). The broker's current per-request and host
+resource limits remain authoritative. An agent may also have a login; see [Credentials](#credentials).
 
 ### Contract limitations
 
 1. **Cedar cannot inspect URI path or query.** Granting `curl.get` for an authority grants every
    otherwise-permitted GET path/query on that authority. Use a dedicated authority when that is too
    broad. A secret-use binding is the narrower object: it does constrain path and query, but only
-   for where the secret it names may go, never for where the capability may go.
+   for calls that carry the secret it names.
 2. **Typed SDK input rejects duplicate raw JSON keys.** Direct deserialization into the
    closed input type refuses duplicates before invocation; unknown fields are also refused.
 
@@ -155,6 +135,15 @@ Neither rendering nor a declined proposal grants authority.
 
 ## Credentials
 
+An agent sends no login unless the broker's owner gives it one, in `agents.<agent>.credentials` in
+`broker.yaml`. Either form needs an owner-authored binding in the secret map:
+
+- **Default**, `curl: ["drn:secret:api/token"]`: every `curl` call the agent makes carries it, with
+  no flag and no `secret.use` statement to write. A call outside the binding is denied, not sent
+  without the login.
+- **Pick**, `curl: {pick: ["drn:secret:api/token"]}`: the caller names it with a flag below, and
+  the owner also writes a `secret.use` Cedar statement.
+
 `--oauth2-bearer <drn>` and `-u <username>:<drn>` name one secret by its public DRN,
 `drn:secret:<path>` — the two forms the retired shell builtin took, spelled with
 a bare DRN rather than that builtin's `${drn:…}` marker. At most one of the two, at most once.
@@ -165,9 +154,9 @@ curl -u userA:drn:secret:api/password https://api.example.com/v1/thing
 ```
 
 The DRN never enters the invocation. It rides the proposal's `secretUse` field, and the input is
-byte for byte the one the same argv without the flag produces. The broker authorizes the use
-itself, needing both a `secret.use` Cedar statement for that exact DRN, capability, provider, and
-sink, and an owner-authored binding fixing the sink, Basic username, hosts, methods, paths, query,
+byte for byte the one the same argv without the flag produces. The broker authorizes a picked
+login itself, needing both a `secret.use` Cedar statement for that exact DRN, capability, provider,
+and sink, and an owner-authored binding fixing the sink, Basic username, hosts, methods, paths, query,
 and injection count. Only after both does it resolve the secret and write the `Authorization`
 header at the native HTTP boundary. A DRN the owner never bound, a sink or username the binding
 does not name, or a destination outside it is `secret-denied` before any HTTP call.
@@ -177,8 +166,9 @@ No secret byte ever exists inside this component: it proposes a name and the bro
 any argv, and the broker putting it there is the only way it reaches the wire. A refusal naming a
 credential flag is a fixed sentence that never echoes the value, because that is exactly where a
 real token lands when one is pasted by mistake. What this does not change: a grant for an authority
-still covers every GET path and query this provider can send there, so a binding is narrower than
-the capability and never wider, and an authenticated response is as untrusted as any other.
+still covers every GET path and query this provider can send there without a login, so a binding is
+narrower than the capability and never wider, and an authenticated response is as untrusted as any
+other.
 
 ## Explicit non-goals
 
@@ -186,8 +176,8 @@ This provider is not general curl and intentionally provides none of the followi
 
 - methods other than GET, HEAD, `-G`, request bodies, data, forms, or uploads (so no `-d @-`);
 - redirects, retries, retry timing, or follow-up calls;
-- generic credential injection through `credential`/`credentialByAgent`, cookies, caller-supplied
-  authorization headers, or any token field in the invocation input;
+- a login with no owner-authored binding, cookies, caller-supplied authorization headers, or any
+  token field in the invocation input;
 - proxies or environment proxy inheritance;
 - output files, `@file` input from anything but the pipe, config files, filesystem access,
   subprocesses, or libcurl;
@@ -201,10 +191,9 @@ This provider is not general curl and intentionally provides none of the followi
 - sanitizing, trusting, interpreting, or prompt-safety-classifying fetched content;
 - accepting duplicate raw JSON keys in the typed invocation input.
 
-Generic credentialed GET is excluded because an arbitrary allowed path can reflect a
-broker-injected credential in its response. A DRN named on argv is not that: it is refused unless
-an owner-authored binding already fixed the sink, username, host, method, and exact path it may be
-sent to.
+A login needs a binding because an arbitrary allowed path can reflect a broker-injected credential
+in its response. Default or picked, it is refused unless an owner-authored binding already fixed
+the sink, username, host, method, and path it may be sent to.
 
 ## Build and acceptance
 
