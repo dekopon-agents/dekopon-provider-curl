@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-26
+
+- Make the example broker settings load on today's broker (#24)
+- Follow the shared workflows at main (#25)
+- Release from main, without a pull request (#26)
+
 ## [0.7.0] - 2026-12-23
 
 ### Changed
