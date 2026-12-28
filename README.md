@@ -216,9 +216,8 @@ DEKOPON_PROVIDER_COMPONENT=$PWD/curl-provider.wasm cargo test --locked --workspa
 ```
 
 Tests are native mocks or loopback-only broker fixtures. They never contact the public network.
-`tests/typed.rs`, `tests/broker_authority.rs`, and `tests/secret_authority.rs` require
-`DEKOPON_PROVIDER_COMPONENT` to point at the freshly built component;
-without it, the component tests panic rather than skip. Generated Wasm, checksums, and `target/`
+Component tests require `DEKOPON_PROVIDER_COMPONENT` to point at the freshly built component.
+If it is missing, they fail with a setup error. Generated Wasm, checksums, and `target/`
 are ignored. Do not use `cargo clean` as routine hygiene.
 
 See [`RELEASE.md`](RELEASE.md) for the tag-only release process.

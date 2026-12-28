@@ -1,37 +1,33 @@
 //! Typed native and real-component conformance of curl's command and GET.
+mod support;
 use dekopon_curl_provider::Curl;
 use dekopon_provider_sdk::provider::{Header, Response};
 use dekopon_provider_sdk::{CommandRunOutcome, EffectKind, RiskLevel, provider};
 use dekopon_provider_sdk_testkit::{BrokerHostLimits, Harness, HttpScript, Native, conformance};
 use serde_json::json;
-use std::path::PathBuf;
+use support::component;
 
-fn component() -> PathBuf {
-    std::env::var_os("DEKOPON_PROVIDER_COMPONENT")
-        .expect("DEKOPON_PROVIDER_COMPONENT must point to freshly built component")
-        .into()
-}
 fn command(words: &[&str], piped: bool) -> CommandRunOutcome {
     provider::command::<Curl>(
         &words.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(),
         piped,
     )
 }
-fn proposal(words: &[&str], piped: bool) -> serde_json::Value {
+fn proposal(words: &[&str], piped: bool) -> Result<serde_json::Value, String> {
     let CommandRunOutcome::Proposed {
         capability,
         input,
         secret_use,
     } = command(words, piped)
     else {
-        panic!("proposal expected")
+        return Err(format!("proposal expected for {words:?}"));
     };
     assert_eq!(capability.as_str(), "curl.get");
     assert!(secret_use.is_none());
-    input
+    Ok(input)
 }
 #[test]
-fn typed_manifest_and_proposals_are_closed_and_preserve_authority() {
+fn typed_manifest_and_proposals_are_closed_and_preserve_authority() -> Result<(), String> {
     let manifest = provider::manifest::<Curl>().unwrap();
     assert_eq!(manifest.id.as_str(), "curl");
     assert_eq!(manifest.command_words, ["curl"]);
@@ -50,7 +46,7 @@ fn typed_manifest_and_proposals_are_closed_and_preserve_authority() {
     let input = proposal(
         &["-H", "Accept: first", "-H", "@-", "https://example.com"],
         true,
-    );
+    )?;
     assert_eq!(input["headers"], json!([{"name":"Accept","value":"first"}]));
     assert_eq!(input["stdin_headers"], true);
     assert_eq!(input["stdin_header_index"], 1);
@@ -90,13 +86,14 @@ fn typed_manifest_and_proposals_are_closed_and_preserve_authority() {
     };
     assert_eq!(secret_use.unwrap().username(), Some("user-a"));
     assert!(!input.to_string().contains(secret));
+    Ok(())
 }
 #[test]
-fn native_get_preserves_headers_and_bodyless_request() {
+fn native_get_preserves_headers_and_bodyless_request() -> Result<(), String> {
     let input = proposal(
         &["-H", "Accept: text/plain", "https://example.com/p"],
         false,
-    );
+    )?;
     let native = Native::<Curl>::new().http(HttpScript::new(
         "example.com",
         "GET",
@@ -114,13 +111,14 @@ fn native_get_preserves_headers_and_bodyless_request() {
     assert_eq!(requests[0].method, "GET");
     assert!(requests[0].body.is_empty());
     assert_eq!(requests[0].headers[0].name, "accept");
+    Ok(())
 }
 #[test]
-fn native_pipe_headers_are_read_only_during_invoke() {
+fn native_pipe_headers_are_read_only_during_invoke() -> Result<(), String> {
     let input = proposal(
         &["-H", "Accept: first", "-H", "@-", "https://example.com/p"],
         true,
-    );
+    )?;
     let native = Native::<Curl>::new()
         .stdin(b"Accept-Language: en\nRange: bytes=0-9\n".to_vec())
         .http(HttpScript::new(
@@ -151,16 +149,17 @@ fn native_pipe_headers_are_read_only_during_invoke() {
     assert_ne!(forbidden.status, 0);
     assert!(!forbidden.stderr.contains("secret-sentinel"));
     assert!(forbidden_native.requests().is_empty());
+    Ok(())
 }
 #[test]
 fn real_component_conforms_and_broker_grant_is_exact() -> Result<(), Box<dyn std::error::Error>> {
-    conformance::<Curl>(component())?;
+    conformance::<Curl>(component()?)?;
     let limits = BrokerHostLimits::default();
     assert_eq!(limits.max_memory_bytes, 64 * 1024 * 1024);
     let denied =
-        Harness::<Curl>::get(component()).call("curl.get", json!({"uri":"https://example.com/"}));
+        Harness::<Curl>::get(component()?).call("curl.get", json!({"uri":"https://example.com/"}));
     assert!(denied.is_err(), "no HTTP grant must not execute a request");
-    let run = Harness::<Curl>::get(component()).http(HttpScript::new(
+    let run = Harness::<Curl>::get(component()?).http(HttpScript::new(
         "localhost",
         "GET",
         Response {
@@ -170,7 +169,7 @@ fn real_component_conforms_and_broker_grant_is_exact() -> Result<(), Box<dyn std
         },
     ));
     let origin = run.origin().unwrap().to_owned();
-    let wrong_grant = Harness::<Curl>::get(component()).http(HttpScript::new(
+    let wrong_grant = Harness::<Curl>::get(component()?).http(HttpScript::new(
         "localhost",
         "GET",
         Response {
@@ -185,7 +184,7 @@ fn real_component_conforms_and_broker_grant_is_exact() -> Result<(), Box<dyn std
             .is_err(),
         "the loopback pin cannot grant another host"
     );
-    let bad_input = Harness::<Curl>::get(component()).call("curl.get", json!({
+    let bad_input = Harness::<Curl>::get(component()?).call("curl.get", json!({
         "uri":"https://example.com/", "headers":[{"name":"authorization", "value":"credential-sentinel"}]
     }))?;
     assert_ne!(bad_input.status, 0);
