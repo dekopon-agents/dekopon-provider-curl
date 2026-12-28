@@ -63,6 +63,8 @@ fn help_invalid_argv_and_missing_url_are_rendered_by_clap() -> Result<(), String
             "if-none-match",
             "range",
             "--oauth2-bearer",
+            "--secret DRN",
+            r#"curl -H "Authorization: Bearer drn:secret:api/token" https://api.example.com/v1/thing"#,
             "--user",
         ] {
             assert!(stdout.contains(name), "help omitted {name}");
@@ -238,28 +240,43 @@ fn credential_flags_name_only_public_drns_and_do_not_enter_input() -> Result<(),
         "not-a-drn",
         "secret-sentinel-never-return",
     ] {
-        usage(&["--oauth2-bearer", bad, "https://example.com"], false)?;
-        let error = command(&["--oauth2-bearer", bad, "https://example.com"], false);
-        assert!(
-            !format!("{error:?}").contains(bad),
-            "refusal echoed credential"
-        );
+        for flag in ["--oauth2-bearer", "--secret"] {
+            let CommandRunOutcome::Failed { error } =
+                command(&[flag, bad, "https://example.com"], false)
+            else {
+                panic!("expected invalid DRN refusal for {flag}");
+            };
+            assert_eq!(error.code, "usage");
+            assert!(error.message.contains(flag));
+            assert!(!error.message.contains(bad), "refusal echoed credential");
+        }
     }
     for bad in ["", "user a\u{7f}", "user\na", "user-a".repeat(100).as_str()] {
         let user = format!("{bad}:{DRN}");
         usage(&["-u", &user, "https://example.com"], false)?;
     }
-    usage(
-        &[
-            "--oauth2-bearer",
-            DRN,
-            "-u",
-            "user-a:drn:secret:curl/token",
-            "https://example.com",
-        ],
-        false,
-    )?;
     Ok(())
+}
+#[test]
+fn any_two_logins_are_refused_in_either_order() {
+    let logins = [
+        ["--oauth2-bearer", "drn:secret:curl/token"],
+        ["--secret", "drn:secret:other/token"],
+        ["-H", "Authorization: Bearer drn:secret:curl/token"],
+        ["--header", "authorization: bearer drn:secret:other/token"],
+        ["-u", "user-a:drn:secret:curl/password"],
+        ["--user", "user-a:drn:secret:other/password"],
+    ];
+    for [first, a] in logins {
+        for [second, b] in logins {
+            let words = [first, a, second, b, "https://example.com"];
+            let CommandRunOutcome::Failed { error } = command(&words, false) else {
+                panic!("expected duplicate login refusal for {first} and {second}");
+            };
+            assert_eq!(error.code, "usage");
+            assert_eq!(error.message, "curl: at most one credential flag");
+        }
+    }
 }
 #[test]
 fn an_uppercase_secret_path_is_proposed_folded_to_lowercase() {
