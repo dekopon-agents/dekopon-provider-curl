@@ -18,6 +18,7 @@ use std::{
 struct FailingHttp {
     code: HttpErrorCode,
     calls: Arc<AtomicUsize>,
+    streams: Arc<AtomicUsize>,
 }
 impl Port for FailingHttp {
     fn now_unix_millis(&mut self) -> u64 {
@@ -40,7 +41,11 @@ impl Port for FailingHttp {
         })
     }
     fn stream(&mut self, _: StreamedRequest<'_>) -> Result<StreamedResponse, HttpError> {
-        panic!("no assets")
+        self.streams.fetch_add(1, Ordering::SeqCst);
+        Err(HttpError {
+            code: HttpErrorCode::Denied,
+            message: "no assets".into(),
+        })
     }
 }
 #[test]
@@ -94,10 +99,12 @@ fn every_http_error_class_has_a_fixed_redacted_exit_and_no_retry() {
     ];
     for (code, status, message) in cases {
         let calls = Arc::new(AtomicUsize::new(0));
+        let streams = Arc::new(AtomicUsize::new(0));
         let exit = provider::with_port(
             FailingHttp {
                 code,
                 calls: calls.clone(),
+                streams: streams.clone(),
             },
             || {
                 provider::invoke_native::<Curl>(
@@ -111,6 +118,7 @@ fn every_http_error_class_has_a_fixed_redacted_exit_and_no_retry() {
             },
         );
         assert_eq!(calls.load(Ordering::SeqCst), 1, "{code:?}");
+        assert_eq!(streams.load(Ordering::SeqCst), 0, "{code:?}");
         assert_eq!(exit.status, status, "{code:?}");
         assert_eq!(exit.stderr.trim_end(), message, "{code:?}");
         assert!(!exit.stderr.contains("SECRET-SENTINEL"), "{code:?}");

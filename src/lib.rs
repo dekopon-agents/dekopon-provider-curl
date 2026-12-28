@@ -108,6 +108,13 @@ impl CurlError {
             message: message.into(),
         }
     }
+    fn header_build(error: provider::HttpBuildError) -> Self {
+        // Only allowlisted or fixed names reach the SDK. It never includes the value.
+        Self {
+            code: Code::new("invalid-header"),
+            message: error.to_string().into(),
+        }
+    }
     /// No answer came: `exit` is upstream curl's own exit code for the cause.
     fn no_answer(exit: u8, message: &'static str) -> Self {
         Self {
@@ -145,7 +152,7 @@ impl Capability for Get {
     type Error = CurlError;
 
     fn run(input: Self::Input, http: Http, out: &mut Stdout) -> Result<(), Self::Error> {
-        let request = build_request(input)?;
+        let request = build_request(input, USER_AGENT)?;
         let response = http.send(request).map_err(map_http_error)?;
         // Never emit an untrusted body for a failing status or an oversized response.
         if response.status >= 400 {
@@ -162,7 +169,7 @@ impl Capability for Get {
     }
 }
 
-fn build_request(input: GetInput) -> Result<Request, CurlError> {
+fn build_request(input: GetInput, user_agent: &'static str) -> Result<Request, CurlError> {
     if !uri::validate(&input.uri) {
         return Err(CurlError::new(
             "invalid-uri",
@@ -252,16 +259,11 @@ fn build_request(input: GetInput) -> Result<Request, CurlError> {
             })?;
         request
             .headers
-            .push(Header::text(name, header.value).map_err(|_| {
-                CurlError::new(
-                    "invalid-header",
-                    "request headers do not match the curl.get policy",
-                )
-            })?);
+            .push(Header::text(name, header.value).map_err(CurlError::header_build)?);
     }
     request
         .headers
-        .push(Header::text("user-agent", USER_AGENT).expect("static header"));
+        .push(Header::text("user-agent", user_agent).map_err(CurlError::header_build)?);
     debug_assert!(request.body.is_empty());
     Ok(request)
 }
@@ -301,4 +303,15 @@ fn map_http_error(error: HttpError) -> CurlError {
 #[allow(unsafe_code)]
 mod export {
     dekopon_provider_sdk::export!(super::Curl);
+}
+
+#[test]
+fn invalid_user_agent_stops_request_construction_without_echoing_the_value() {
+    let input = serde_json::from_str(r#"{"uri":"https://example.com/"}"#).unwrap();
+    let error = build_request(input, "bad\nsecret-sentinel").unwrap_err();
+    assert_eq!(error.code(), Code::new("invalid-header"));
+    assert_eq!(
+        error.to_string(),
+        r#"HTTP header "user-agent" contains a prohibited byte"#
+    );
 }

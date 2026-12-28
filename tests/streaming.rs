@@ -1,4 +1,5 @@
 //! Buffered HTTP contract: no JSON, status-before-body, and guest pipe semantics.
+mod support;
 use dekopon_curl_provider::Curl;
 use dekopon_provider_sdk::CommandRunOutcome;
 use dekopon_provider_sdk::provider::{
@@ -9,19 +10,14 @@ use dekopon_provider_sdk_testkit::{Harness, HttpScript, Native, conformance};
 use serde_json::json;
 use std::{
     io::{self, Read, Write},
-    path::PathBuf,
     process::{Command, Stdio},
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
 };
+use support::component;
 
-fn component() -> PathBuf {
-    std::env::var_os("DEKOPON_PROVIDER_COMPONENT")
-        .expect("fresh component")
-        .into()
-}
 fn script(status: u16, body: Vec<u8>) -> HttpScript {
     HttpScript::new(
         "example.com",
@@ -33,24 +29,26 @@ fn script(status: u16, body: Vec<u8>) -> HttpScript {
         },
     )
 }
-fn proposal_with_budget(stdin_len: usize) -> serde_json::Value {
+fn proposal_with_budget(stdin_len: usize) -> Result<serde_json::Value, String> {
     let url = "https://example.com/path";
     let flag_len = 24_576 - stdin_len - url.len() - 2 - 2;
     let flag = format!("-s{}", "S".repeat(flag_len - 2));
     let words = vec![flag, "-H".into(), "@-".into(), url.into()];
     let CommandRunOutcome::Proposed { input, .. } = provider::command::<Curl>(&words, true) else {
-        panic!("budgeted proposal refused");
+        return Err(format!(
+            "budgeted proposal refused for {stdin_len} stdin bytes"
+        ));
     };
-    input
+    Ok(input)
 }
 #[test]
-fn combined_argv_and_raw_pipe_byte_limit_is_exact() {
+fn combined_argv_and_raw_pipe_byte_limit_is_exact() -> Result<(), String> {
     for bytes in [
         b"Accept: x".as_slice(), // no final terminator
         b"Accept: x\n".as_slice(),
         b"Accept: x\r\n".as_slice(),
     ] {
-        let input = proposal_with_budget(bytes.len());
+        let input = proposal_with_budget(bytes.len())?;
         assert_eq!(input["argv_bytes"], 24_576 - bytes.len());
         let native = Native::<Curl>::new()
             .stdin(bytes.to_vec())
@@ -68,6 +66,7 @@ fn combined_argv_and_raw_pipe_byte_limit_is_exact() {
         );
         assert!(over.requests().is_empty());
     }
+    Ok(())
 }
 struct Measured {
     source: io::Cursor<Vec<u8>>,
@@ -258,7 +257,7 @@ fn local_curl_component_to_rg_pipe_smoke() -> Result<(), Box<dyn std::error::Err
     if std::env::var_os("DEKOPON_LOCAL_RG_PIPE").is_none() {
         return Ok(());
     }
-    let run = Harness::<Curl>::get(component()).http(HttpScript::new(
+    let run = Harness::<Curl>::get(component()?).http(HttpScript::new(
         "localhost",
         "GET",
         Response {
@@ -284,8 +283,8 @@ fn local_curl_component_to_rg_pipe_smoke() -> Result<(), Box<dyn std::error::Err
 #[test]
 fn checked_component_sends_clean_body_and_refuses_status_before_body()
 -> Result<(), Box<dyn std::error::Error>> {
-    conformance::<Curl>(component())?;
-    let run = Harness::<Curl>::get(component()).http(HttpScript::new(
+    conformance::<Curl>(component()?)?;
+    let run = Harness::<Curl>::get(component()?).http(HttpScript::new(
         "localhost",
         "GET",
         Response {
@@ -299,7 +298,7 @@ fn checked_component_sends_clean_body_and_refuses_status_before_body()
     assert_eq!(ok.status, 0, "{}", ok.stderr);
     assert_eq!(ok.stdout, b"needle\nother\n");
     assert_eq!(ok.http_calls.len(), 1);
-    let fail = Harness::<Curl>::get(component()).http(HttpScript::new(
+    let fail = Harness::<Curl>::get(component()?).http(HttpScript::new(
         "localhost",
         "GET",
         Response {
@@ -314,7 +313,7 @@ fn checked_component_sends_clean_body_and_refuses_status_before_body()
     assert!(denied.stdout.is_empty());
     assert!(!denied.stderr.contains("secret-body-never-written"));
     // The real component and broker fixture must also enforce the bounded response grant.
-    let oversized = Harness::<Curl>::get(component()).http(HttpScript::new(
+    let oversized = Harness::<Curl>::get(component()?).http(HttpScript::new(
         "localhost",
         "GET",
         Response {

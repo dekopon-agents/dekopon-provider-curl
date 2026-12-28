@@ -1,30 +1,25 @@
 //! Real checked component: exact HTTP host constraints, not just native scripted imports.
+mod loopback;
+mod support;
 use dekopon_broker_host::{
     BrokerHostError, BrokerHostLimits, BrokerProviderRegistry, HostCallRejection, PolicyViolation,
     asset::AssetInputs,
 };
-use dekopon_broker_protocol::Streams;
 use dekopon_capability::{
     AuthorizedInvocation, ExecutionConstraints, HttpConstraints, ProposedInvocation,
     broker::AuthorizationGate,
 };
 use dekopon_core::{Actor, AgentId, TraceId};
+use loopback::{serve, streams};
 use serde_json::{Value, json};
 use std::{
     io::{ErrorKind, Read, Write},
     net::TcpListener,
-    os::{fd::OwnedFd, unix::net::UnixStream},
-    path::PathBuf,
-    sync::mpsc,
     thread,
     time::Duration,
 };
+use support::{TestResult, component};
 
-fn component() -> PathBuf {
-    std::env::var_os("DEKOPON_PROVIDER_COMPONENT")
-        .expect("fresh component")
-        .into()
-}
 fn constraints(host: &str) -> ExecutionConstraints {
     ExecutionConstraints {
         timeout_ms: 10_000,
@@ -32,7 +27,7 @@ fn constraints(host: &str) -> ExecutionConstraints {
             allowed_hosts: vec![host.to_owned()],
             allowed_methods: vec!["GET".into()],
             max_requests: 1,
-            max_request_bytes: 32_768,
+            max_request_bytes: loopback::MAX_REQUEST_BYTES,
             max_response_bytes: 262_144,
             allow_plaintext_loopback: true,
             propagate_trace: false,
@@ -44,43 +39,32 @@ fn constraints(host: &str) -> ExecutionConstraints {
         secret_use: None,
     }
 }
-fn authorized(id: &str, input: Value, grant: ExecutionConstraints) -> AuthorizedInvocation {
+fn authorized(
+    id: &str,
+    input: Value,
+    grant: ExecutionConstraints,
+) -> TestResult<AuthorizedInvocation> {
     let proposal = ProposedInvocation::new(
-        id.parse().unwrap(),
-        "curl.get".parse().unwrap(),
+        id.parse()?,
+        "curl.get".parse()?,
         Actor::Agent {
-            agent: "curl-test".parse::<AgentId>().unwrap(),
+            agent: "curl-test".parse::<AgentId>()?,
         },
-        TraceId::new([7; 16]).unwrap(),
+        TraceId::new([7; 16])?,
         input,
     );
-    AuthorizationGate::new()
-        .authorize(
-            proposal,
-            "curl".parse().unwrap(),
-            format!("decision-{id}"),
-            "broker-test".parse().unwrap(),
-            "a".repeat(64),
-            grant,
-        )
-        .unwrap()
-}
-fn streams() -> (AssetInputs, UnixStream) {
-    let (stdout, peer) = UnixStream::pair().unwrap();
-    (
-        AssetInputs {
-            streams: Some(Streams {
-                stdin: None,
-                stdout: OwnedFd::from(stdout),
-            }),
-            ..Default::default()
-        },
-        peer,
-    )
+    Ok(AuthorizationGate::new().authorize(
+        proposal,
+        "curl".parse()?,
+        format!("decision-{id}"),
+        "broker-test".parse()?,
+        "a".repeat(64),
+        grant,
+    )?)
 }
 #[tokio::test(flavor = "multi_thread")]
-async fn host_refuses_missing_wrong_host_method_port_plaintext_and_request_limit() {
-    let registry = BrokerProviderRegistry::load([component()], BrokerHostLimits::default())
+async fn host_refuses_missing_wrong_host_method_port_plaintext_and_request_limit() -> TestResult {
+    let registry = BrokerProviderRegistry::load([component()?], BrokerHostLimits::default())
         .await
         .unwrap();
     let uri = "http://127.0.0.1:9/never-connect";
@@ -109,7 +93,7 @@ async fn host_refuses_missing_wrong_host_method_port_plaintext_and_request_limit
     for (name, grant, reason) in cases {
         let failure = registry
             .invoke(
-                authorized(name, json!({"uri":uri}), grant),
+                authorized(name, json!({"uri":uri}), grant)?,
                 None,
                 AssetInputs::default(),
             )
@@ -124,10 +108,11 @@ async fn host_refuses_missing_wrong_host_method_port_plaintext_and_request_limit
             "{name}: denied before network"
         );
     }
+    Ok(())
 }
 #[tokio::test(flavor = "multi_thread")]
-async fn malformed_guest_input_is_a_status_without_any_http_effect() {
-    let registry = BrokerProviderRegistry::load([component()], BrokerHostLimits::default())
+async fn malformed_guest_input_is_a_status_without_any_http_effect() -> TestResult {
+    let registry = BrokerProviderRegistry::load([component()?], BrokerHostLimits::default())
         .await
         .unwrap();
     for (index, input) in [
@@ -135,8 +120,8 @@ async fn malformed_guest_input_is_a_status_without_any_http_effect() {
         json!({"uri":"http://127.0.0.1:9/", "token":"secret-sentinel"}),
         json!({"uri":"http://127.0.0.1:9/", "credential":"secret-sentinel"}),
     ].into_iter().enumerate() {
-        let (assets, mut reader) = streams();
-        let result = registry.invoke(authorized(&format!("guest-closed-{index}"), input, constraints("127.0.0.1:9")), None, assets).await;
+        let (assets, mut reader) = streams()?;
+        let result = registry.invoke(authorized(&format!("guest-closed-{index}"), input, constraints("127.0.0.1:9"))?, None, assets).await;
         // Invalid inputs are guest status 1/2, never a host request.
         match result {
             Ok(output) => { assert!(output.http_calls.is_empty()); assert!(output.stderr.len() < 256); assert!(!output.stderr.contains("secret-sentinel")); }
@@ -145,51 +130,31 @@ async fn malformed_guest_input_is_a_status_without_any_http_effect() {
         let mut bytes = Vec::new(); reader.read_to_end(&mut bytes).unwrap();
         assert!(bytes.is_empty());
     }
+    Ok(())
 }
 
-fn mock_http(
-    response: Vec<u8>,
-    delay: Duration,
-) -> (String, mpsc::Receiver<Vec<u8>>, thread::JoinHandle<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    let (tx, rx) = mpsc::channel();
-    let server = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        let mut request = Vec::new();
-        let mut buf = [0; 1024];
-        while request.windows(4).all(|window| window != b"\r\n\r\n") {
-            let n = stream.read(&mut buf).unwrap();
-            if n == 0 {
-                break;
-            }
-            request.extend_from_slice(&buf[..n]);
-        }
-        tx.send(request).unwrap();
+fn mock_http(response: Vec<u8>, delay: Duration) -> std::io::Result<(String, loopback::Server)> {
+    serve(move |stream| {
         thread::sleep(delay);
-        let _ = stream.write_all(&response);
-    });
-    (format!("127.0.0.1:{}", address.port()), rx, server)
+        stream.write_all(&response)
+    })
 }
 #[tokio::test(flavor = "multi_thread")]
-async fn response_timeout_and_overflow_are_terminal_without_partial_stdout() {
-    let registry = BrokerProviderRegistry::load([component()], BrokerHostLimits::default())
+async fn response_timeout_and_overflow_are_terminal_without_partial_stdout() -> TestResult {
+    let registry = BrokerProviderRegistry::load([component()?], BrokerHostLimits::default())
         .await
         .unwrap();
-    let (host, request, server) = mock_http(Vec::new(), Duration::from_millis(400));
+    let (host, server) = mock_http(Vec::new(), Duration::from_millis(400))?;
     let mut grant = constraints(&host);
     grant.timeout_ms = 75;
-    let (assets, mut peer) = streams();
+    let (assets, mut peer) = streams()?;
     let outcome = registry
         .invoke(
             authorized(
                 "host-timeout",
                 json!({"uri":format!("http://{host}/slow")}),
                 grant,
-            ),
+            )?,
             None,
             assets,
         )
@@ -212,12 +177,10 @@ async fn response_timeout_and_overflow_are_terminal_without_partial_stdout() {
     peer.read_to_end(&mut bytes).unwrap();
     assert!(bytes.is_empty());
     assert!(
-        request
-            .recv_timeout(Duration::from_secs(1))
-            .unwrap()
+        server
+            .request(Duration::from_secs(1))?
             .starts_with(b"GET /slow")
     );
-    server.join().unwrap();
 
     let body = vec![b'x'; 8192];
     let mut response = format!(
@@ -226,17 +189,17 @@ async fn response_timeout_and_overflow_are_terminal_without_partial_stdout() {
     )
     .into_bytes();
     response.extend(body);
-    let (host, _request, server) = mock_http(response, Duration::ZERO);
+    let (host, server) = mock_http(response, Duration::ZERO)?;
     let mut grant = constraints(&host);
     grant.http.as_mut().unwrap().max_response_bytes = 1024;
-    let (assets, mut peer) = streams();
+    let (assets, mut peer) = streams()?;
     let outcome = registry
         .invoke(
             authorized(
                 "host-overflow",
                 json!({"uri":format!("http://{host}/large")}),
                 grant,
-            ),
+            )?,
             None,
             assets,
         )
@@ -254,25 +217,26 @@ async fn response_timeout_and_overflow_are_terminal_without_partial_stdout() {
     let mut bytes = Vec::new();
     peer.read_to_end(&mut bytes).unwrap();
     assert!(bytes.is_empty());
-    server.join().unwrap();
+    server.request(Duration::from_secs(5))?;
+    Ok(())
 }
 #[tokio::test(flavor = "multi_thread")]
-async fn a_refused_connection_exits_7_without_naming_the_address() {
-    let registry = BrokerProviderRegistry::load([component()], BrokerHostLimits::default())
+async fn a_refused_connection_exits_7_without_naming_the_address() -> TestResult {
+    let registry = BrokerProviderRegistry::load([component()?], BrokerHostLimits::default())
         .await
         .unwrap();
     // Bind for a free port, then close it, so the broker's own connect is refused.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let host = listener.local_addr().unwrap().to_string();
     drop(listener);
-    let (assets, mut peer) = streams();
+    let (assets, mut peer) = streams()?;
     let failure = registry
         .invoke(
             authorized(
                 "host-refused",
                 json!({"uri":format!("http://{host}/")}),
                 constraints(&host),
-            ),
+            )?,
             None,
             assets,
         )
@@ -289,9 +253,10 @@ async fn a_refused_connection_exits_7_without_naming_the_address() {
     let mut bytes = Vec::new();
     peer.read_to_end(&mut bytes).unwrap();
     assert!(bytes.is_empty());
+    Ok(())
 }
 #[tokio::test(flavor = "multi_thread")]
-async fn broker_checks_response_header_aggregate_boundary_and_malformed_wire() {
+async fn broker_checks_response_header_aggregate_boundary_and_malformed_wire() -> TestResult {
     assert_eq!(BrokerHostLimits::default().max_http_header_bytes, 65_536);
     // Real HTTP/1 parsers can reject a >64 KiB wire header block before it reaches
     // the broker ceiling. Use a smaller ceiling to test its exact inclusive bound.
@@ -299,7 +264,7 @@ async fn broker_checks_response_header_aggregate_boundary_and_malformed_wire() {
         max_http_header_bytes: 1024,
         ..BrokerHostLimits::default()
     };
-    let registry = BrokerProviderRegistry::load([component()], limits)
+    let registry = BrokerProviderRegistry::load([component()?], limits)
         .await
         .unwrap();
     // Host accounting: 16 baseline + (14+1+4) Content-Length + (10+5+4)
@@ -310,15 +275,15 @@ async fn broker_checks_response_header_aggregate_boundary_and_malformed_wire() {
             "v".repeat(suffix)
         )
         .into_bytes();
-        let (host, received, server) = mock_http(response, Duration::ZERO);
-        let (assets, mut peer) = streams();
+        let (host, server) = mock_http(response, Duration::ZERO)?;
+        let (assets, mut peer) = streams()?;
         let outcome = registry
             .invoke(
                 authorized(
                     &format!("headers-{suffix}"),
                     json!({"uri":format!("http://{host}/headers")}),
                     constraints(&host),
-                ),
+                )?,
                 None,
                 assets,
             )
@@ -334,21 +299,20 @@ async fn broker_checks_response_header_aggregate_boundary_and_malformed_wire() {
             );
         }
         assert!(stdout.is_empty());
-        received.recv_timeout(Duration::from_secs(5)).unwrap();
-        server.join().unwrap();
+        server.request(Duration::from_secs(5))?;
     }
-    let (host, received, server) = mock_http(
+    let (host, server) = mock_http(
         b"HTTP/1.1 200 OK\r\nbad name: secret-sentinel\r\nContent-Length: 4\r\n\r\nbody".to_vec(),
         Duration::ZERO,
-    );
-    let (assets, mut peer) = streams();
+    )?;
+    let (assets, mut peer) = streams()?;
     let outcome = registry
         .invoke(
             authorized(
                 "malformed-wire-header",
                 json!({"uri":format!("http://{host}/bad")}),
                 constraints(&host),
-            ),
+            )?,
             None,
             assets,
         )
@@ -358,27 +322,27 @@ async fn broker_checks_response_header_aggregate_boundary_and_malformed_wire() {
     assert!(outcome.is_err(), "malformed header must fail: {outcome:?}");
     assert!(stdout.is_empty());
     assert!(!format!("{outcome:?}").contains("secret-sentinel"));
-    received.recv_timeout(Duration::from_secs(5)).unwrap();
-    server.join().unwrap();
+    server.request(Duration::from_secs(5))?;
+    Ok(())
 }
 #[tokio::test(flavor = "multi_thread")]
-async fn redirect_is_data_not_a_second_request() {
+async fn redirect_is_data_not_a_second_request() -> TestResult {
     let target = TcpListener::bind("127.0.0.1:0").unwrap();
     target.set_nonblocking(true).unwrap();
     let location = target.local_addr().unwrap();
     let response = format!("HTTP/1.1 302 Found\r\nLocation: http://{location}/must-not-run\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes();
-    let (host, request, server) = mock_http(response, Duration::ZERO);
-    let registry = BrokerProviderRegistry::load([component()], BrokerHostLimits::default())
+    let (host, server) = mock_http(response, Duration::ZERO)?;
+    let registry = BrokerProviderRegistry::load([component()?], BrokerHostLimits::default())
         .await
         .unwrap();
-    let (assets, mut peer) = streams();
+    let (assets, mut peer) = streams()?;
     let output = registry
         .invoke(
             authorized(
                 "host-redirect",
                 json!({"uri":format!("http://{host}/redirect")}),
                 constraints(&host),
-            ),
+            )?,
             None,
             assets,
         )
@@ -392,22 +356,21 @@ async fn redirect_is_data_not_a_second_request() {
         "302 has an empty body, not a JSON envelope"
     );
     assert!(
-        request
-            .recv_timeout(Duration::from_secs(1))
-            .unwrap()
+        server
+            .request(Duration::from_secs(1))?
             .starts_with(b"GET /redirect")
     );
-    server.join().unwrap();
     assert!(matches!(target.accept(), Err(e) if e.kind() == ErrorKind::WouldBlock));
+    Ok(())
 }
 #[tokio::test(flavor = "multi_thread")]
-async fn checked_component_stays_within_old_committed_memory_and_fuel_ceiling() {
+async fn checked_component_stays_within_old_committed_memory_and_fuel_ceiling() -> TestResult {
     let limits = BrokerHostLimits {
         max_memory_bytes: 16 * 1024 * 1024,
         fuel: 64_000_000,
         ..BrokerHostLimits::default()
     };
-    let registry = BrokerProviderRegistry::load([component()], limits)
+    let registry = BrokerProviderRegistry::load([component()?], limits)
         .await
         .unwrap();
     let body = vec![b'x'; 190_000];
@@ -417,8 +380,8 @@ async fn checked_component_stays_within_old_committed_memory_and_fuel_ceiling() 
     )
     .into_bytes();
     response.extend(body);
-    let (host, request, server) = mock_http(response, Duration::ZERO);
-    let (assets, mut peer) = streams();
+    let (host, server) = mock_http(response, Duration::ZERO)?;
+    let (assets, mut peer) = streams()?;
     // A large provider stdout fills the socket unless the downstream consumes concurrently.
     let reader = thread::spawn(move || {
         let mut bytes = Vec::new();
@@ -431,7 +394,7 @@ async fn checked_component_stays_within_old_committed_memory_and_fuel_ceiling() 
                 "host-resources",
                 json!({"uri":format!("http://{host}/large")}),
                 constraints(&host),
-            ),
+            )?,
             None,
             assets,
         )
@@ -440,10 +403,9 @@ async fn checked_component_stays_within_old_committed_memory_and_fuel_ceiling() 
     assert!(result.is_ok(), "{result:?}");
     assert_eq!(bytes, vec![b'x'; 190_000]);
     assert!(
-        request
-            .recv_timeout(Duration::from_secs(1))
-            .unwrap()
+        server
+            .request(Duration::from_secs(1))?
             .starts_with(b"GET /large")
     );
-    server.join().unwrap();
+    Ok(())
 }
