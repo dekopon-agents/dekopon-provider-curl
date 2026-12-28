@@ -17,7 +17,8 @@ authority as permission for every GET path and query this provider can send ther
 
 ## Secrets
 
-`--oauth2-bearer <drn>` and `-u <username>:<drn>` carry a public DRN and nothing else. The DRN
+Each [login form](README.md#credentials) names a public DRN. The command parser consumes an inline
+`Authorization: Bearer DRN` as a login and never forwards it as a request header. The DRN
 travels on the proposal's `secretUse` rather than in the invocation input; the broker authorizes
 that use through a `secret.use` Cedar statement **and** an owner-authored binding fixing sink,
 username, host, method, path, query, and injection count, then writes the `Authorization` header

@@ -7,14 +7,18 @@ use serde_json::json;
 
 pub(crate) const MAX_ARGV_ENTRIES: usize = 70;
 pub(crate) const MAX_INPUT_BYTES: usize = 24_576;
-const USAGE: &str = "usage: curl [-sS] [-X GET] [-H \"Name: value\"|-H @-]... [--oauth2-bearer DRN|-u USER:DRN] URL";
+const USAGE: &str = "usage: curl [-sS] [-X GET] [-H \"Name: value\"|-H @-]... [--secret DRN|--oauth2-bearer DRN|-u USER:DRN] URL";
+const AUTH_HINT: &str =
+    r#"curl: use -H "Authorization: Bearer drn:secret:api/token" with a login from curl --help"#;
 
 #[derive(Parser)]
 #[command(
     name = "curl",
     about = "One bounded, broker-authorized, bodyless HTTP GET",
-    after_help = "Headers are restricted to accept, accept-language, cache-control, if-modified-since, if-none-match, range.\n\
-    --oauth2-bearer DRN and -u, --user USER:DRN propose public DRNs, not tokens.\n\
+    after_help = "Request headers: accept, accept-language, cache-control, if-modified-since, if-none-match, range.\n\
+    Choose one login by public DRN. Never paste a token.\n\
+    curl -H \"Authorization: Bearer drn:secret:api/token\" https://api.example.com/v1/thing\n\
+    Bearer also accepts --secret DRN or --oauth2-bearer DRN. For Basic use -u or --user USER:DRN.\n\
     The broker alone resolves and injects credentials.\n\
     Redirects are returned as data; HTTP errors fail before body output. No request is retried."
 )]
@@ -43,7 +47,13 @@ impl FromArgMatches for CurlArgs {
         while let Some(word) = raw.words.get(index) {
             if matches!(
                 word.as_str(),
-                "-X" | "--request" | "-H" | "--header" | "--oauth2-bearer" | "-u" | "--user"
+                "-X" | "--request"
+                    | "-H"
+                    | "--header"
+                    | "--oauth2-bearer"
+                    | "--secret"
+                    | "-u"
+                    | "--user"
             ) {
                 index += 2; // The following token is data, even if it resembles an option.
                 continue;
@@ -84,6 +94,13 @@ pub(crate) fn propose(args: CurlArgs, stdin_piped: bool) -> Result<Proposal<Curl
     let mut headers = Vec::new();
     let mut uri = None;
     let mut secret_use = None;
+    let mut set_login = |login| {
+        if secret_use.is_some() {
+            return Err(Usage::new("curl: at most one credential flag"));
+        }
+        secret_use = Some(login);
+        Ok(())
+    };
     while index < argv.len() {
         match argv[index].as_str() {
             "-s" | "-S" | "--silent" | "--show-error" => index += 1,
@@ -109,26 +126,32 @@ pub(crate) fn propose(args: CurlArgs, stdin_piped: bool) -> Result<Proposal<Curl
                     stdin_headers = true;
                     stdin_header_index = Some(headers.len());
                 } else {
-                    headers.push(parse_header(value).map_err(|_| Usage::new(USAGE))?);
+                    let header = parse_header(value).map_err(|_| Usage::new(USAGE))?;
+                    if header.name.eq_ignore_ascii_case("authorization") {
+                        let (_, drn) = header
+                            .value
+                            .split_once(' ')
+                            .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+                            .ok_or_else(|| Usage::new(AUTH_HINT))?;
+                        set_login(bearer(drn.trim_start_matches(' '), AUTH_HINT)?)?;
+                    } else {
+                        headers.push(header);
+                    }
                 }
                 if headers.len() > MAX_REQUEST_HEADERS {
                     return Err(Usage::new(USAGE));
                 }
             }
-            "--oauth2-bearer" => {
-                if secret_use.is_some() {
-                    return Err(Usage::new("curl: at most one credential flag"));
-                }
+            flag @ ("--oauth2-bearer" | "--secret") => {
                 let value = take(&argv, &mut index)?;
-                let secret: SecretDrn = value
-                    .parse()
-                    .map_err(|_| Usage::new("curl: --oauth2-bearer: value must be a bare DRN"))?;
-                secret_use = Some(SecretUseProposal::HttpBearer { secret });
+                let hint = if flag == "--secret" {
+                    "curl: --secret: use a bare DRN from curl --help"
+                } else {
+                    "curl: --oauth2-bearer: value must be a bare DRN"
+                };
+                set_login(bearer(value, hint)?)?;
             }
             "-u" | "--user" => {
-                if secret_use.is_some() {
-                    return Err(Usage::new("curl: at most one credential flag"));
-                }
                 let value = take(&argv, &mut index)?;
                 let (username, reference) = value
                     .split_once(':')
@@ -136,12 +159,12 @@ pub(crate) fn propose(args: CurlArgs, stdin_piped: bool) -> Result<Proposal<Curl
                 let secret: SecretDrn = reference
                     .parse()
                     .map_err(|_| Usage::new("curl: -u: value must name a bare DRN"))?;
-                secret_use = Some(
+                set_login(
                     serde_json::from_value(
                         json!({"kind":"httpBasic", "secret":secret.as_str(), "username":username}),
                     )
                     .map_err(|_| Usage::new("curl: -u: malformed username or DRN"))?,
-                );
+                )?;
             }
             flag if flag.starts_with('-')
                 && !flag.starts_with("--")
@@ -172,6 +195,10 @@ pub(crate) fn propose(args: CurlArgs, stdin_piped: bool) -> Result<Proposal<Curl
         Some(secret) => proposal.with_secret_use(secret),
         None => proposal,
     })
+}
+fn bearer(value: &str, hint: &'static str) -> Result<SecretUseProposal, Usage> {
+    let secret = value.parse().map_err(|_| Usage::new(hint))?;
+    Ok(SecretUseProposal::HttpBearer { secret })
 }
 pub(crate) fn parse_header(line: &str) -> Result<InputHeader, ()> {
     let (name, value) = line.split_once(':').ok_or(())?;

@@ -242,8 +242,13 @@ fn piped_headers_are_interleaved_and_failed_pipes_send_nothing() {
         assert_eq!(failed.status, 2);
         assert!(native.requests().is_empty());
     }
-    let native = Native::<Curl>::new().stdin(b"User-Agent: override\n".to_vec());
-    let failed = native.call("curl.get", &input.to_string());
-    assert_ne!(failed.status, 0);
-    assert!(native.requests().is_empty());
+    for header in [
+        "User-Agent: override\n",
+        "Authorization: Bearer drn:secret:api/token\n",
+    ] {
+        let native = Native::<Curl>::new().stdin(header.as_bytes().to_vec());
+        let failed = native.call("curl.get", &input.to_string());
+        assert_ne!(failed.status, 0);
+        assert!(native.requests().is_empty());
+    }
 }

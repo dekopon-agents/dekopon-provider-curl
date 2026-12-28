@@ -386,19 +386,60 @@ async fn refused_before_http(
     Ok((error.code, error.message))
 }
 #[tokio::test(flavor = "multi_thread")]
-async fn oauth2_bearer_with_a_drn_secret_path_sends_exactly_one_authorization_header() -> TestResult
-{
-    let wire = granted_request(
-        SecretSinkKind::HttpBearer,
-        None,
-        ["--oauth2-bearer", SECRET],
-    )
-    .await?;
-    assert_eq!(
-        authorization_lines(&wire),
-        ["authorization: Bearer drn-secret-never-visible"]
+async fn bearer_forms_propose_the_same_get_and_login() -> TestResult {
+    let host = "127.0.0.1:9";
+    let broker = broker(host, None, Arc::new(InMemoryAuditLog::new(16)?)).await?;
+    let uri = format!("http://{host}{PATH}");
+    let plain = proposal(&broker, &["-H", "Accept: text/plain", &uri]).await?;
+    let expected = (
+        plain.0,
+        Some(SecretUseProposal::HttpBearer {
+            secret: SECRET.parse()?,
+        }),
     );
-    assert!(!wire.contains(SECRET));
+    for [flag, value] in [
+        ["--oauth2-bearer", SECRET],
+        ["--secret", SECRET],
+        ["-H", &format!("Authorization: Bearer {SECRET}")],
+        ["--header", &format!("aUtHoRiZaTiOn: bEaReR {SECRET}")],
+    ] {
+        let actual = proposal(&broker, &[flag, value, "-H", "Accept: text/plain", &uri]).await?;
+        assert_eq!(actual, expected);
+    }
+    Ok(())
+}
+#[tokio::test(flavor = "multi_thread")]
+async fn bearer_forms_send_exactly_one_authorization_header() -> TestResult {
+    for credential in [
+        ["--oauth2-bearer", SECRET],
+        ["--secret", SECRET],
+        ["-H", &format!("Authorization: Bearer {SECRET}")],
+    ] {
+        let wire = granted_request(SecretSinkKind::HttpBearer, None, credential).await?;
+        assert_eq!(
+            authorization_lines(&wire),
+            ["authorization: Bearer drn-secret-never-visible"]
+        );
+        assert!(!wire.contains(SECRET));
+    }
+    Ok(())
+}
+#[tokio::test(flavor = "multi_thread")]
+async fn invalid_authorization_is_refused_without_echo_before_http() -> TestResult {
+    for header in [
+        "Authorization: Bearer abc123",
+        "authorization: Basic drn:secret:curl/token",
+        "Authorization: Bearer",
+        "Authorization: Bearer drn:secret:curl/token extra",
+    ] {
+        let (code, message) =
+            refused_before_http(SecretSinkKind::HttpBearer, None, ["-H", header]).await?;
+        assert_eq!(code, "usage");
+        assert_eq!(
+            message,
+            r#"curl: use -H "Authorization: Bearer drn:secret:api/token" with a login from curl --help"#
+        );
+    }
     Ok(())
 }
 #[tokio::test(flavor = "multi_thread")]

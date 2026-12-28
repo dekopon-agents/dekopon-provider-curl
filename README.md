@@ -101,7 +101,7 @@ curl [-s|-S|<short bundle containing only s/S>]
      [-X GET|--request GET]
      [-H "Name: value"|--header "Name: value"]...
      [-H @-|--header @-]
-     [--oauth2-bearer DRN|-u USER:DRN|--user USER:DRN]
+     [--secret DRN|--oauth2-bearer DRN|-u USER:DRN|--user USER:DRN]
      URL
 curl -h|--help
 ```
@@ -109,7 +109,8 @@ curl -h|--help
 Quiet flags are documented no-ops because structured execution has no progress meter. Method values
 are separate, case-insensitive `GET`, normalized uppercase, and may appear once. Headers are
 separate values, split at the first colon, trimmed around name/value, and preserve later colons,
-order, and duplicates. Exactly one URL, at most 70 argv entries, at most 24,576 bytes for
+order, and duplicates. An inline `Authorization` header selects a [login](#credentials).
+Exactly one URL, at most 70 argv entries, at most 24,576 bytes for
 argv **plus raw piped headers combined**, and at most 32 headers are accepted. The proposal
 carries its argv byte count; authorized invocation reads at most the remaining budget plus one
 byte to detect overflow, counting CRLF and missing final terminators exactly.
@@ -127,7 +128,7 @@ carry a fixed `usage` failure message:
 
 ```text
 usage: curl [-sS] [-X GET] [-H "Name: value"|-H @-]...
-            [--oauth2-bearer DRN|-u USER:DRN] URL
+            [--secret DRN|--oauth2-bearer DRN|-u USER:DRN] URL
 try 'curl --help'
 ```
 
@@ -144,20 +145,27 @@ An agent sends no login unless the broker's owner gives it one, in `agents.<agen
 - **Pick**, `curl: {pick: ["drn:secret:api/token"]}`: the caller names it with a flag below, and
   the owner also writes a `secret.use` Cedar statement.
 
-`--oauth2-bearer <drn>` and `-u <username>:<drn>` name one secret by its public DRN,
-`drn:secret:<path>` — the two forms the retired shell builtin took, spelled with
-a bare DRN rather than that builtin's `${drn:…}` marker. At most one of the two, at most once.
+Choose at most one login per command. Use a public `drn:secret:<path>` from `curl --help`.
+Never paste a token. These three commands select the same bearer login.
 
 ```sh
+curl -H "Authorization: Bearer drn:secret:api/token" https://api.example.com/v1/thing
+curl --secret drn:secret:api/token https://api.example.com/v1/thing
 curl --oauth2-bearer drn:secret:api/token https://api.example.com/v1/thing
+```
+
+The header form works only with inline `-H` or `--header`. Both `Authorization` and `Bearer`
+are case-insensitive. Piped headers and direct `curl.get` input cannot set `Authorization`.
+For Basic authentication, use `-u` or `--user` with `USER:DRN`.
+
+```sh
 curl -u userA:drn:secret:api/password https://api.example.com/v1/thing
 ```
 
-The DRN never enters the invocation. It rides the proposal's `secretUse` field, and the input is
-byte for byte the one the same argv without the flag produces. The broker authorizes a picked
-login itself, needing both a `secret.use` Cedar statement for that exact DRN, capability, provider,
-and sink, and an owner-authored binding fixing the sink, Basic username, hosts, methods, paths, query,
-and injection count. Only after both does it resolve the secret and write the `Authorization`
+The DRN travels in the proposal's `secretUse` field. The login adds no header to the invocation
+input. For a picked login, the broker requires both a `secret.use` Cedar statement for that exact
+DRN, capability, provider, and sink, and an owner-authored binding fixing the sink, Basic username,
+hosts, methods, paths, query, and injection count. Only then does it resolve the secret and write the `Authorization`
 header at the native HTTP boundary. A DRN the owner never bound, a sink or username the binding
 does not name, or a destination outside it is `secret-denied` before any HTTP call.
 
