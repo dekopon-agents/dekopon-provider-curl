@@ -57,6 +57,75 @@ fn closed_input_method_and_uri_validation_precede_all_network() {
     }
 }
 #[test]
+fn url_refusals_name_the_rule_without_echoing_input() {
+    for (uri, rule) in [
+        ("example.com/private", "the URL needs https:// in front"),
+        ("ftp://example.com/private", "only https:// works here"),
+        ("http://example.com:8080/", "only https:// works here"),
+        ("http://[::1]/", "only https:// works here"),
+        (
+            "https://example.com/#private",
+            "leave out the # and what follows it",
+        ),
+        (
+            "https://private@example.com/",
+            "leave out the login before @",
+        ),
+        (
+            "https://example.com/a b",
+            "the URL has a space, a backslash or a control character",
+        ),
+        (
+            "https://example.com/%2x",
+            "the URL has a % without two hex digits after it",
+        ),
+        (&"x".repeat(4097), "the URL is over 4096 bytes"),
+        (
+            "https://example.com:0/private",
+            "the URL's host or port isn't valid",
+        ),
+    ] {
+        assert_eq!(rejected(json!({"uri":uri})), format!("curl: {rule}\n"));
+    }
+}
+#[test]
+fn header_refusals_echo_only_bounded_token_names() {
+    let allowed =
+        "Allowed: accept, accept-language, cache-control, if-modified-since, if-none-match, range";
+    for name in ["Content-Type", &"X".repeat(64), "X-!#$%&'*+.^_`|~"] {
+        let error = rejected(
+            json!({"uri":"https://example.com/", "headers":[{"name":name,"value":"private"}]}),
+        );
+        assert_eq!(
+            error,
+            format!(
+                "curl: header {} can't be sent. {allowed}\n",
+                name.to_ascii_lowercase()
+            )
+        );
+    }
+    for name in [
+        "",
+        "bad name",
+        "bad:name",
+        "bad\nname",
+        "åccept",
+        &"x".repeat(65),
+    ] {
+        let error = rejected(
+            json!({"uri":"https://example.com/", "headers":[{"name":name,"value":"private"}]}),
+        );
+        assert_eq!(error, "curl: a header name isn't valid\n");
+    }
+    let error = rejected(
+        json!({"uri":"https://example.com/", "headers":[{"name":"Accept","value":"private\tvalue"}]}),
+    );
+    assert_eq!(
+        error,
+        "curl: header accept has a control character in its value\n"
+    );
+}
+#[test]
 fn forbidden_and_malformed_headers_never_reach_broker_http() {
     for name in [
         "authorization",
@@ -130,9 +199,10 @@ fn header_allowlist_order_duplicates_and_limits_are_enforced() {
     assert_eq!(calls[0].headers[7].value, USER_AGENT);
     assert!(calls[0].headers.iter().all(|h| h.name != "authorization"));
     for value in ["v".repeat(4097), "x".repeat(16_385)] {
-        rejected(
+        let error = rejected(
             json!({"uri":"https://example.com/", "headers":[{"name":"accept","value":value}]}),
         );
+        assert_eq!(error, "curl: header accept has a value over 4096 bytes\n");
     }
     let at_count = (0..32)
         .map(|_| json!({"name":"accept","value":""}))
@@ -149,7 +219,16 @@ fn header_allowlist_order_duplicates_and_limits_are_enforced() {
     let over = (0..33)
         .map(|_| json!({"name":"accept","value":""}))
         .collect::<Vec<_>>();
-    rejected(json!({"uri":"https://example.com/", "headers":over}));
+    assert_eq!(
+        rejected(json!({"uri":"https://example.com/", "headers":over})),
+        "curl: at most 32 headers\n"
+    );
+    let native = Native::<Curl>::new().stdin(b"Accept: private\n".to_vec());
+    let input = json!({"uri":"https://example.com/", "headers":at_count, "stdin_headers":true});
+    let result = native.call("curl.get", &input.to_string());
+    assert_eq!(result.status, 1);
+    assert_eq!(result.stderr, "curl: at most 32 headers\n");
+    assert!(native.requests().is_empty());
     let at_bytes =
         [4096, 4096, 4096, 4056].map(|n| json!({"name":"accept", "value":"v".repeat(n)}));
     assert_eq!(
@@ -163,7 +242,10 @@ fn header_allowlist_order_duplicates_and_limits_are_enforced() {
     );
     let over_bytes =
         [4096, 4096, 4096, 4057].map(|n| json!({"name":"accept", "value":"v".repeat(n)}));
-    rejected(json!({"uri":"https://example.com/", "headers":over_bytes}));
+    assert_eq!(
+        rejected(json!({"uri":"https://example.com/", "headers":over_bytes})),
+        "curl: at most 16384 bytes of headers\n"
+    );
 }
 #[test]
 fn statuses_redirects_and_binary_bodies_are_not_retried() {
@@ -240,6 +322,9 @@ fn piped_headers_are_interleaved_and_failed_pipes_send_nothing() {
         let native = Native::<Curl>::new().stdin(bytes.to_vec());
         let failed = native.call("curl.get", &input.to_string());
         assert_eq!(failed.status, 2);
+        if bytes == b" : value\n" {
+            assert_eq!(failed.stderr, "curl: a header name isn't valid\n");
+        }
         assert!(native.requests().is_empty());
     }
     for header in [

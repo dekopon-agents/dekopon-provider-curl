@@ -27,6 +27,7 @@ const MAX_REQUEST_HEADERS: usize = 32;
 const MAX_HEADER_NAME_BYTES: usize = 64;
 const MAX_HEADER_VALUE_BYTES: usize = 4_096;
 const MAX_REQUEST_HEADER_BYTES: usize = 16_384;
+const INVALID_HEADER_NAME: &str = "curl: a header name isn't valid";
 const ALLOWED_HEADERS: [&str; 6] = [
     "accept",
     "accept-language",
@@ -90,13 +91,13 @@ struct InputHeader {
 }
 
 #[derive(Debug)]
-/// A fixed, credential-free invocation failure.
+/// An invocation failure that omits request URLs, request header values and response bodies.
 pub struct CurlError {
     code: Code,
     message: Cow<'static, str>,
 }
 impl CurlError {
-    fn new(code: &'static str, message: &'static str) -> Self {
+    fn new(code: &'static str, message: impl Into<Cow<'static, str>>) -> Self {
         Self {
             code: Code::new(code),
             message: message.into(),
@@ -122,10 +123,22 @@ impl CurlError {
             message: message.into(),
         }
     }
-    fn http_status(status: u16) -> Self {
+    fn http_status(status: u16, headers: &[Header]) -> Self {
+        let mut message = format!("curl: HTTP status {status}");
+        if matches!(status, 429 | 503) {
+            if let Some(wait) = response_header(headers, "retry-after", 64) {
+                message.push_str(". Try again after ");
+                message.push_str(&wait);
+                if wait.bytes().all(|b| b.is_ascii_digit()) {
+                    message.push_str(" seconds");
+                }
+            } else if status == 429 {
+                message.push_str(". Try again later");
+            }
+        }
         Self {
             code: Code::new("http-status").exiting(22),
-            message: format!("curl: HTTP status {status}").into(),
+            message: message.into(),
         }
     }
 }
@@ -156,7 +169,7 @@ impl Capability for Get {
         let response = http.send(request).map_err(map_http_error)?;
         // Never emit an untrusted body for a failing status or an oversized response.
         if response.status >= 400 {
-            return Err(CurlError::http_status(response.status));
+            return Err(CurlError::http_status(response.status, &response.headers));
         }
         if response.body.len() > MAX_RESPONSE_BYTES {
             return Err(CurlError::new(
@@ -165,17 +178,44 @@ impl Capability for Get {
             ));
         }
         out.write_all(&response.body)
-            .map_err(|_| CurlError::new("output-closed", "stdout's reader has gone"))
+            .map_err(|_| CurlError::new("output-closed", "stdout's reader has gone"))?;
+        #[cfg(target_arch = "wasm32")]
+        if (300..400).contains(&response.status) {
+            use dekopon_provider_sdk::export_bindings::dekopon::stdio::streams::write_stderr;
+            let status = response.status;
+            if status == 304 {
+                write_stderr("curl: HTTP 304, not modified, so there is no body\n");
+            } else if let Some(location) = response_header(&response.headers, "location", 4096) {
+                write_stderr(&format!(
+                    "curl: HTTP {status}, not followed. Location: {location}\n"
+                ));
+            } else {
+                write_stderr(&format!("curl: HTTP {status}, not followed\n"));
+            }
+        }
+        Ok(())
     }
 }
 
-fn build_request(input: GetInput, user_agent: &'static str) -> Result<Request, CurlError> {
-    if !uri::validate(&input.uri) {
-        return Err(CurlError::new(
-            "invalid-uri",
-            "URI does not match the curl.get policy",
-        ));
+fn response_header(headers: &[Header], name: &str, limit: usize) -> Option<String> {
+    let header = headers.iter().find(|h| h.name.eq_ignore_ascii_case(name))?;
+    let value = String::from_utf8_lossy(&header.value);
+    let mut chars = value
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}'));
+    let mut text: String = chars.by_ref().take(limit).collect();
+    if chars.next().is_some() {
+        text.push('…');
     }
+    (!text.is_empty()).then_some(text)
+}
+
+fn header_limit() -> String {
+    format!("curl: at most {MAX_REQUEST_HEADERS} headers")
+}
+
+fn build_request(input: GetInput, user_agent: &'static str) -> Result<Request, CurlError> {
+    uri::validate(&input.uri).map_err(|rule| CurlError::new("invalid-uri", rule.message()))?;
     if input.method != GetMethod::Get {
         return Err(CurlError::usage(
             "input does not match the curl.get contract",
@@ -209,10 +249,9 @@ fn build_request(input: GetInput, user_agent: &'static str) -> Result<Request, C
         for line in text.split_terminator('\n') {
             let line = line.strip_suffix('\r').unwrap_or(line);
             if !line.trim().is_empty() {
-                piped_headers.push(
-                    command::parse_header(line)
-                        .map_err(|_| CurlError::usage("curl: -H @-: invalid piped headers"))?,
-                );
+                piped_headers.push(command::parse_header(line).map_err(|e| {
+                    CurlError::usage(e.message("curl: -H @-: invalid piped headers"))
+                })?);
             }
         }
         let index = input.stdin_header_index.unwrap_or(headers.len());
@@ -228,24 +267,39 @@ fn build_request(input: GetInput, user_agent: &'static str) -> Result<Request, C
         ));
     }
     if headers.len() > MAX_REQUEST_HEADERS {
-        return Err(CurlError::new(
-            "invalid-header",
-            "request headers do not match the curl.get policy",
-        ));
+        return Err(CurlError::new("invalid-header", header_limit()));
     }
     let mut total = 0_usize;
     let mut request = Request::new(method::GET, input.uri)
-        .map_err(|_| CurlError::new("invalid-uri", "URI does not match the curl.get policy"))?;
+        .map_err(|error| CurlError::new("invalid-uri", error.to_string()))?;
     for header in headers {
+        let invalid_name = || CurlError::new("invalid-header", INVALID_HEADER_NAME);
+        if header.name.len() > MAX_HEADER_NAME_BYTES {
+            return Err(invalid_name());
+        }
         let name = header.name.to_ascii_lowercase();
-        if header.name.len() > MAX_HEADER_NAME_BYTES
-            || header.value.len() > MAX_HEADER_VALUE_BYTES
-            || !ALLOWED_HEADERS.contains(&name.as_str())
-            || header.value.bytes().any(|b| b.is_ascii_control())
-        {
+        if !ALLOWED_HEADERS.contains(&name.as_str()) {
+            // Use the SDK's HTTP token check before quoting a caller-supplied name.
+            let checked = Header::text(name, "").map_err(|_| invalid_name())?;
             return Err(CurlError::new(
                 "invalid-header",
-                "request headers do not match the curl.get policy",
+                format!(
+                    "curl: header {} can't be sent. Allowed: {}",
+                    checked.name,
+                    ALLOWED_HEADERS.join(", ")
+                ),
+            ));
+        }
+        if header.value.len() > MAX_HEADER_VALUE_BYTES {
+            return Err(CurlError::new(
+                "invalid-header",
+                format!("curl: header {name} has a value over {MAX_HEADER_VALUE_BYTES} bytes"),
+            ));
+        }
+        if header.value.bytes().any(|b| b.is_ascii_control()) {
+            return Err(CurlError::new(
+                "invalid-header",
+                format!("curl: header {name} has a control character in its value"),
             ));
         }
         total = total
@@ -254,7 +308,7 @@ fn build_request(input: GetInput, user_agent: &'static str) -> Result<Request, C
             .ok_or_else(|| {
                 CurlError::new(
                     "invalid-header",
-                    "request headers do not match the curl.get policy",
+                    format!("curl: at most {MAX_REQUEST_HEADER_BYTES} bytes of headers"),
                 )
             })?;
         request
@@ -281,7 +335,10 @@ fn map_http_error(error: HttpError) -> CurlError {
             "response-too-large",
             "broker HTTP response exceeded its limit",
         ),
-        HttpErrorCode::Timeout => CurlError::new("http-timeout", "broker HTTP request timed out"),
+        HttpErrorCode::Timeout => CurlError {
+            code: Code::new("http-timeout").exiting(28),
+            message: "broker HTTP request timed out".into(),
+        },
         HttpErrorCode::InvalidUri => {
             CurlError::new("invalid-uri", "URI does not match the curl.get policy")
         }

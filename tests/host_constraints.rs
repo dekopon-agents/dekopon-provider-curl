@@ -349,6 +349,10 @@ async fn redirect_is_data_not_a_second_request() -> TestResult {
         .await
         .unwrap();
     assert_eq!(output.http_calls.len(), 1);
+    assert_eq!(
+        output.stderr,
+        format!("curl: HTTP 302, not followed. Location: http://{location}/must-not-run\n")
+    );
     let mut bytes = Vec::new();
     peer.read_to_end(&mut bytes).unwrap();
     assert!(
