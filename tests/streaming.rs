@@ -139,6 +139,7 @@ fn buffered_response_boundary_refuses_oversize_without_partial_output() {
 #[test]
 fn failing_http_status_is_exit_22_and_discards_body_before_write() {
     let date = "Wed, 21 Oct 2015 07:28:00 GMT";
+    let limit = "é".repeat(64);
     for (status, retry, hint) in [
         (400, None, ""),
         (404, None, ""),
@@ -151,12 +152,22 @@ fn failing_http_status_is_exit_22_and_discards_body_before_write() {
         (
             503,
             Some("Wed,\r\n 21 Oct 2015 07:28:00 GMT"),
-            &format!(". Try again after {date}"),
+            ". Try again after Wed,�� 21 Oct 2015 07:28:00 GMT",
         ),
         (
             503,
-            Some(&"é".repeat(65)),
-            &format!(". Try again after {}…", "é".repeat(64)),
+            Some("left\tright\u{85}a\u{2028}b\u{2029}c"),
+            ". Try again after left�right�a�b�c",
+        ),
+        (
+            429,
+            Some(limit.as_str()),
+            &format!(". Try again after {limit}"),
+        ),
+        (
+            503,
+            Some(&format!("{limit}x")),
+            &format!(". Try again after {limit}…"),
         ),
         (599, None, ""),
     ] {
@@ -183,6 +194,7 @@ fn failing_http_status_is_exit_22_and_discards_body_before_write() {
         assert_eq!(native.requests().len(), 1);
         assert_eq!(result.status, 22, "{status}: {}", result.stderr);
         assert!(result.stdout.is_empty(), "status {status}");
+        assert!(!result.stderr.contains("leftright"));
         assert_eq!(result.stderr, format!("curl: HTTP status {status}{hint}\n"));
     }
     for status in [200, 204, 301, 302, 399] {
@@ -316,7 +328,8 @@ fn local_curl_component_to_rg_pipe_smoke() -> Result<(), Box<dyn std::error::Err
 }
 #[test]
 fn component_reports_redirects_once_and_preserves_stdout() -> support::TestResult {
-    let long = format!("/{}", "x".repeat(4095));
+    let long = format!("/{}", "é".repeat(4095));
+    let long_login = format!("//fake-user:fake-pass{}@example.com/new", "x".repeat(4096));
     for (status, location, expected) in [
         (200, Some("/ignored"), ""),
         (300, None, "curl: HTTP 300, not followed\n"),
@@ -327,8 +340,33 @@ fn component_reports_redirects_once_and_preserves_stdout() -> support::TestResul
         ),
         (
             302,
-            Some("/ne\tw"),
-            "curl: HTTP 302, not followed. Location: /new\n",
+            Some("https://fake-user:fake-pass@example.com:8443/new"),
+            "curl: HTTP 302, not followed. Location: https://[redacted]@example.com:8443/new\n",
+        ),
+        (
+            302,
+            Some("//fake-user:fake-pass@example.com/new"),
+            "curl: HTTP 302, not followed. Location: //[redacted]@example.com/new\n",
+        ),
+        (
+            302,
+            Some(long_login.as_str()),
+            "curl: HTTP 302, not followed. Location: //[redacted]@example.com/new\n",
+        ),
+        (
+            302,
+            Some("../new/@path?key=value"),
+            "curl: HTTP 302, not followed. Location: ../new/@path?[redacted]\n",
+        ),
+        (
+            302,
+            Some("https://example.com/@name"),
+            "curl: HTTP 302, not followed. Location: https://example.com/@name\n",
+        ),
+        (
+            302,
+            Some("/left\tright\u{85}a\u{2028}b\u{2029}c"),
+            "curl: HTTP 302, not followed. Location: /left�right�a�b�c\n",
         ),
         (
             304,
@@ -372,6 +410,9 @@ fn component_reports_redirects_once_and_preserves_stdout() -> support::TestResul
         assert_eq!(result.status, 0, "{}", result.stderr);
         assert_eq!(result.http_calls.len(), 1);
         assert_eq!(result.stdout, body);
+        assert!(!result.stderr.contains("fake-user"));
+        assert!(!result.stderr.contains("fake-pass"));
+        assert!(!result.stderr.contains("leftright"));
         assert_eq!(result.stderr, expected, "HTTP {status}");
     }
     Ok(())

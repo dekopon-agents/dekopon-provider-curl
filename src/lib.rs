@@ -197,12 +197,36 @@ impl Capability for Get {
     }
 }
 
+fn location_login(location: &str) -> Option<std::ops::Range<usize>> {
+    let (prefix, rest) = location.split_once("//")?;
+    // Only a leading // or scheme:// introduces an authority.
+    if !prefix.trim_ascii().is_empty()
+        && (!prefix.ends_with(':') || prefix.contains(['/', '?', '#']))
+    {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let start = prefix.len() + 2;
+    Some(start..start + authority.rfind('@')?)
+}
+
 fn response_header(headers: &[Header], name: &str, limit: usize) -> Option<String> {
     let header = headers.iter().find(|h| h.name.eq_ignore_ascii_case(name))?;
-    let value = String::from_utf8_lossy(&header.value);
-    let mut chars = value
-        .chars()
-        .filter(|c| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}'));
+    let mut value = String::from_utf8_lossy(&header.value);
+    // The @ can be beyond the display limit.
+    if name == "location"
+        && let Some(login) = location_login(&value)
+    {
+        value.to_mut().replace_range(login, "[redacted]");
+    }
+    // Deletion could join fragments the broker scanned separately.
+    let mut chars = value.chars().map(|c| {
+        if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+            char::REPLACEMENT_CHARACTER
+        } else {
+            c
+        }
+    });
     let mut text: String = chars.by_ref().take(limit).collect();
     if chars.next().is_some() {
         text.push('…');

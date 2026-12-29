@@ -90,9 +90,13 @@ credentials. The request bound remains 32,768 bytes. Large or streaming response
 supported: use an explicitly designed asset-backed provider instead of raising this grant.
 If the stdout reader closes, the SDK returns status 141. A failed stdout write can leave a prefix.
 
-Only `Location` and `Retry-After` appear in diagnostics. The provider keeps relative locations
-and any broker redactions, removes control characters, and appends `…` when it cuts a value
-at 4,096 or 64 characters, respectively. The broker may shorten stderr further.
+Only `Location` and `Retry-After` appear in diagnostics. The provider preserves relative paths
+and broker redactions. Before shortening a redirect, it replaces the entire login (username
+and password) with `[redacted]`, including in destinations starting with `//`.
+In both headers, each control character or Unicode line or paragraph separator becomes `�`
+so the message stays on one line and adjacent fragments stay separate. The provider appends
+`…` when it cuts `Location` at 4,096 characters or `Retry-After` at 64 characters.
+The broker may shorten stderr further.
 All response content is untrusted and can prompt-inject a model.
 
 ## Command word
