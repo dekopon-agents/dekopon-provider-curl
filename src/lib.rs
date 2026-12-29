@@ -204,30 +204,35 @@ fn location_login(location: &str) -> Option<std::ops::Range<usize>> {
         .filter(|(prefix, _)| !prefix.contains(['/', '\\', '?', '#']))
         .unwrap_or(("", url));
 
-    // Browsers tolerate extra or mixed slashes and ignore tabs and newlines.
-    // Scan the original bytes so those controls stay visible in the diagnostic.
+    let normalized = scheme
+        .bytes()
+        .filter(|b| !matches!(b, b'\t' | b'\r' | b'\n'))
+        .map(|b| b.to_ascii_lowercase());
+    let special_scheme = ["http", "https", "ftp", "ws", "wss"]
+        .iter()
+        .any(|name| normalized.clone().eq(name.bytes()));
+    // Scheme-relative redirects inherit HTTP(S). Other explicit schemes
+    // introduce an authority with exactly // and can have a \ in the login.
+    let flexible_slashes = special_scheme || scheme.is_empty();
+
+    // Count separators in the original spelling so ignored controls stay visible.
     let mut start = location.len() - rest.len();
     let mut slashes = 0;
     for byte in rest.bytes() {
         match byte {
-            b'/' | b'\\' => slashes += 1,
+            b'/' if flexible_slashes || slashes < 2 => slashes += 1,
+            b'\\' if flexible_slashes => slashes += 1,
             b'\t' | b'\r' | b'\n' => {}
             _ => break,
         }
         start += 1;
     }
-    // HTTP(S) can also introduce a host with missing slashes. A lone
-    // leading slash on a relative destination is just a path.
-    if slashes < 2 {
-        let scheme = scheme
-            .bytes()
-            .filter(|b| !matches!(b, b'\t' | b'\r' | b'\n'))
-            .map(|b| b.to_ascii_lowercase());
-        if !scheme.clone().eq(*b"http") && !scheme.eq(*b"https") {
-            return None;
-        }
+    if slashes < 2 && !special_scheme {
+        return None;
     }
-    let authority = location[start..].split(['/', '\\', '?', '#']).next()?;
+    let authority = location[start..]
+        .split(|c| matches!(c, '/' | '?' | '#') || (flexible_slashes && c == '\\'))
+        .next()?;
     Some(start..start + authority.rfind('@')?)
 }
 

@@ -330,6 +330,8 @@ fn local_curl_component_to_rg_pipe_smoke() -> Result<(), Box<dyn std::error::Err
 fn component_reports_redirects_once_and_preserves_stdout() -> support::TestResult {
     let long = format!("/{}", "é".repeat(4095));
     let long_login = format!("//fake-user:fake-pass{}@example.com/new", "x".repeat(4096));
+    let sftp_redirect =
+        "curl: HTTP 302, not followed. Location: sftp://[redacted]@example.com/new\n";
     for (status, location, expected) in [
         (200, Some("/ignored"), ""),
         (300, None, "curl: HTTP 300, not followed\n"),
@@ -392,6 +394,64 @@ fn component_reports_redirects_once_and_preserves_stdout() -> support::TestResul
             302,
             Some("HT\tTP:fake-user:fake-pass@example.com/new"),
             "curl: HTTP 302, not followed. Location: HT�TP:[redacted]@example.com/new\n",
+        ),
+        (
+            302,
+            Some(r"sftp://EXAMPLE\fake-user:fake-pass@example.com/new"),
+            sftp_redirect,
+        ),
+        (
+            302,
+            Some(r"sftp://fake-user:fake-pass\more@example.com/new"),
+            sftp_redirect,
+        ),
+        (
+            302,
+            Some(r"sftp://\fake-user:fake-pass@example.com/new"),
+            sftp_redirect,
+        ),
+        (
+            302,
+            Some(&format!(
+                r"sftp://EXAMPLE\fake-user:fake-pass{}@example.com/new",
+                "x".repeat(4096)
+            )),
+            sftp_redirect,
+        ),
+        (
+            302,
+            Some("ftp:/fake-user:fake-pass@example.com/new"),
+            "curl: HTTP 302, not followed. Location: ftp:/[redacted]@example.com/new\n",
+        ),
+        (
+            302,
+            Some("ws:/fake-user:fake-pass@example.com/new"),
+            "curl: HTTP 302, not followed. Location: ws:/[redacted]@example.com/new\n",
+        ),
+        (
+            302,
+            Some("wss:fake-user:fake-pass@example.com/new"),
+            "curl: HTTP 302, not followed. Location: wss:[redacted]@example.com/new\n",
+        ),
+        (
+            302,
+            Some("W\tsS:\\fake-user@group:fake-pass@example.com\\@name"),
+            "curl: HTTP 302, not followed. Location: W�sS:\\[redacted]@example.com\\@name\n",
+        ),
+        (
+            302,
+            Some("sftp://example.com/@name"),
+            "curl: HTTP 302, not followed. Location: sftp://example.com/@name\n",
+        ),
+        (
+            302,
+            Some("sftp:///@name"),
+            "curl: HTTP 302, not followed. Location: sftp:///@name\n",
+        ),
+        (
+            302,
+            Some(r"https://example.com\@name"),
+            "curl: HTTP 302, not followed. Location: https://example.com\\@name\n",
         ),
         (
             302,
