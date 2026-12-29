@@ -55,6 +55,7 @@ fn help_invalid_argv_and_missing_url_are_rendered_by_clap() -> Result<(), String
         assert_eq!(status, 0);
         assert!(stderr.is_empty());
         assert!(stdout.contains("bodyless HTTP GET"));
+        assert!(stdout.contains("A redirect prints its Location on stderr. Exit 22: the server refused, and stderr says how long to wait if it said. Exit 28: time ran out."));
         for name in [
             "accept",
             "accept-language",
@@ -131,9 +132,15 @@ fn header_lines_split_once_trim_preserve_order_and_duplicate_names() -> Result<(
         input(&["-H", "Accept: --help", "https://example.com"], false)?["headers"][0]["value"],
         "--help"
     );
+    let CommandRunOutcome::Failed { error } =
+        command(&["-H", " : value", "https://example.com"], false)
+    else {
+        return Err("expected an empty header name refusal".into());
+    };
+    assert_eq!(error.code, "usage");
+    assert_eq!(error.message, "curl: a header name isn't valid");
     for args in [
         vec!["-H", "missing-colon", "https://example.com"],
-        vec!["-H", " : value", "https://example.com"],
         vec!["-H", "@headers.txt", "https://example.com"],
     ] {
         usage(&args, false)?;
@@ -311,7 +318,11 @@ fn command_arg_header_and_byte_limits_remain_bounded() -> Result<(), String> {
         32
     );
     headers.splice(0..0, ["-H", "Accept: x"]);
-    usage(&headers, false)?;
+    let CommandRunOutcome::Failed { error } = command(&headers, false) else {
+        return Err("expected a refusal for the 33rd header".into());
+    };
+    assert_eq!(error.code, "usage");
+    assert_eq!(error.message, "curl: at most 32 headers");
     let long = "u".repeat(24_577);
     usage(&[&long], false)?;
     Ok(())

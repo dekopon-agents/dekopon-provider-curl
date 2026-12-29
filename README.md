@@ -75,16 +75,29 @@ to the broker—this guest intentionally does not duplicate its WHATWG parser or
 
 The guest sends one buffered HTTP request, checks status and the 262,144-byte body ceiling, then
 writes the response body byte-for-byte to stdout; there is no JSON envelope, UTF-8 conversion, or
-newline. Redirects (3xx) are returned as data without being followed. HTTP statuses 400 and above
-produce status 22 and **no body output**. When no answer comes, the exit status is upstream
-curl's: 6 when the host name does not resolve, 7 when the connection fails, and 35 when TLS fails,
-a bad certificate included. Other broker HTTP failures exit 1. Oversized bodies produce a typed
+newline. Redirects (3xx) exit 0 and keep the body on stdout. The provider reports the status
+and any `Location` on stderr without following it. A 304 instead says that the resource was
+not modified and has no body.
+
+HTTP statuses 400 and above exit 22 with **no body output**. For 429 and 503, stderr includes
+the server's `Retry-After` in seconds or as a date. A 429 without it says to try again later.
+When no answer comes, curl exits 6 when the host name does not resolve, 7 when the connection
+fails, 28 when the request times out, and 35 when TLS fails, a bad certificate included.
+Other broker HTTP failures exit 1. Oversized bodies produce a typed
 `response-too-large` refusal with no body output. The broker's effective Pi GET/HEAD grant is 256 KiB, not its global
 12 MiB ceiling; it also enforces response, request, time, and output limits and scans injected
 credentials. The request bound remains 32,768 bytes. Large or streaming responses are not
 supported: use an explicitly designed asset-backed provider instead of raising this grant.
-If the stdout reader closes, the SDK returns status 141. A failed stdout write can leave a prefix;
-response headers are not output. All response content is untrusted and can prompt-inject a model.
+If the stdout reader closes, the SDK returns status 141. A failed stdout write can leave a prefix.
+
+Only `Location` and `Retry-After` appear in diagnostics. The provider preserves relative paths
+and broker redactions. Before shortening a redirect, it replaces the entire login (username
+and password) with `[redacted]`, including in destinations starting with `//`.
+In both headers, each control character or Unicode line or paragraph separator becomes `�`
+so the message stays on one line and adjacent fragments stay separate. The provider appends
+`…` when it cuts `Location` at 4,096 characters or `Retry-After` at 64 characters.
+The broker may shorten stderr further.
+All response content is untrusted and can prompt-inject a model.
 
 ## Command word
 
@@ -183,7 +196,7 @@ other.
 This provider is not general curl and intentionally provides none of the following:
 
 - methods other than GET, HEAD, `-G`, request bodies, data, forms, or uploads (so no `-d @-`);
-- redirects, retries, retry timing, or follow-up calls;
+- following redirects, waiting, retries, or follow-up calls;
 - a login with no owner-authored binding, cookies, caller-supplied authorization headers, or any
   token field in the invocation input;
 - proxies or environment proxy inheritance;
@@ -192,7 +205,7 @@ This provider is not general curl and intentionally provides none of the followi
 - compression negotiation, decompression, content decoding, or archive handling;
 - TLS bypass, custom CA/client certificates, or plaintext non-loopback HTTP;
 - caller-controlled Host, User-Agent, authorization, hop-by-hop, or arbitrary extension headers;
-- progress output, general curl exit-code emulation (except 6, 7, 22, 35 and closed-pipe 141), formatting, or raw wire response headers;
+- progress output, general curl exit-code emulation (except 6, 7, 22, 28, 35 and closed-pipe 141), formatting, or raw wire response headers;
 - path/query-aware Cedar policy, a second URL library for authorization, redirects-as-navigation,
   or a claim that GET is side-effect-free;
 - WASI, sockets, JS interop, clocks, randomness, environment access, or network-dependent tests;

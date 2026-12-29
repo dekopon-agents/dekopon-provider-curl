@@ -67,7 +67,7 @@ fn every_http_error_class_has_a_fixed_redacted_exit_and_no_retry() {
             1,
             "broker HTTP response exceeded its limit",
         ),
-        (HttpErrorCode::Timeout, 1, "broker HTTP request timed out"),
+        (HttpErrorCode::Timeout, 28, "broker HTTP request timed out"),
         (
             HttpErrorCode::InvalidUri,
             1,
@@ -112,7 +112,8 @@ fn every_http_error_class_has_a_fixed_redacted_exit_and_no_retry() {
                     &json!({"uri":"https://example.com/"}).to_string(),
                     provider::NativeStdio {
                         stdin: None,
-                        stdout: Box::new(io::sink()),
+                        // Any nonempty write would turn the expected status into 141.
+                        stdout: Box::new(io::Cursor::new([0_u8; 0])),
                     },
                 )
             },

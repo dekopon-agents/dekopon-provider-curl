@@ -15,25 +15,53 @@ enum Host {
     Dns,
 }
 
+#[derive(Debug)]
+pub(crate) enum InvalidUri {
+    MissingScheme,
+    Scheme,
+    Fragment,
+    Login,
+    Character,
+    Escape,
+    TooLong,
+    Authority,
+}
+
+impl InvalidUri {
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            Self::MissingScheme => "curl: the URL needs https:// in front",
+            Self::Scheme => "curl: only https:// works here",
+            Self::Fragment => "curl: leave out the # and what follows it",
+            Self::Login => "curl: leave out the login before @",
+            Self::Character => "curl: the URL has a space, a backslash or a control character",
+            Self::Escape => "curl: the URL has a % without two hex digits after it",
+            Self::TooLong => "curl: the URL is over 4096 bytes",
+            Self::Authority => "curl: the URL's host or port isn't valid",
+        }
+    }
+}
+
 /// Checks the guest half of the `curl.get` URI policy.
-pub(crate) fn validate(uri: &str) -> bool {
-    if uri.is_empty()
-        || uri.len() > MAX_URI_BYTES
-        || uri.contains(['#', '\\'])
+pub(crate) fn validate(uri: &str) -> Result<(), InvalidUri> {
+    if uri.len() > MAX_URI_BYTES {
+        return Err(InvalidUri::TooLong);
+    }
+    if uri.contains('#') {
+        return Err(InvalidUri::Fragment);
+    }
+    if uri.contains('\\')
         || uri
             .bytes()
-            .any(|byte| byte.is_ascii_control() || byte.is_ascii_whitespace())
+            .any(|byte| byte.is_ascii_control() || byte == b' ')
     {
-        return false;
+        return Err(InvalidUri::Character);
     }
 
-    let Some((scheme, remainder)) = uri.split_once("://") else {
-        return false;
-    };
+    let (scheme, remainder) = uri.split_once("://").ok_or(InvalidUri::MissingScheme)?;
     let is_https = scheme.eq_ignore_ascii_case("https");
-    let is_http = scheme.eq_ignore_ascii_case("http");
-    if (!is_https && !is_http) || remainder.is_empty() {
-        return false;
+    if !is_https && !scheme.eq_ignore_ascii_case("http") {
+        return Err(InvalidUri::Scheme);
     }
 
     let authority_end = remainder
@@ -41,30 +69,32 @@ pub(crate) fn validate(uri: &str) -> bool {
         .position(|byte| matches!(byte, b'/' | b'?'))
         .unwrap_or(remainder.len());
     let authority = &remainder[..authority_end];
-    let suffix = &remainder[authority_end..];
-    if authority.is_empty()
-        || authority.contains(['@', '%'])
-        || !authority.is_ascii()
-        || !valid_percent_encoding(suffix)
-    {
-        return false;
+    if authority.contains('@') {
+        return Err(InvalidUri::Login);
     }
-
-    let Some((host, port)) = parse_authority(authority) else {
-        return false;
-    };
+    if !valid_percent_encoding(remainder) {
+        return Err(InvalidUri::Escape);
+    }
+    if authority.contains('%') || !authority.is_ascii() {
+        return Err(InvalidUri::Authority);
+    }
+    let (host, port) = parse_authority(authority).ok_or(InvalidUri::Authority)?;
     if is_https {
-        return true;
+        return Ok(());
     }
 
     // Plaintext is a test-only escape hatch: literal loopback, explicit nonzero port. The broker
     // still has to opt into plaintext loopback and grant this exact canonical authority.
-    port.is_some()
-        && match host {
-            Host::Ipv4(address) => address.is_loopback(),
-            Host::Ipv6(address) => address.is_loopback(),
-            Host::Dns => false,
-        }
+    let loopback = match host {
+        Host::Ipv4(address) => address.is_loopback(),
+        Host::Ipv6(address) => address.is_loopback(),
+        Host::Dns => false,
+    };
+    if loopback && port.is_some() {
+        Ok(())
+    } else {
+        Err(InvalidUri::Scheme)
+    }
 }
 
 fn parse_authority(authority: &str) -> Option<(Host, Option<u16>)> {
@@ -171,7 +201,7 @@ mod tests {
             "http://[::1]:65535/",
             "http://[0:0:0:0:0:0:0:1]:80/?x=%23",
         ] {
-            assert!(validate(uri), "expected URI to pass: {uri}");
+            assert!(validate(uri).is_ok(), "expected URI to pass: {uri}");
         }
     }
 
@@ -189,7 +219,7 @@ mod tests {
             "http://127.1:8080/",
             "http://127.0.0.01:8080/",
         ] {
-            assert!(!validate(uri), "expected URI to fail: {uri}");
+            assert!(validate(uri).is_err(), "expected URI to fail: {uri}");
         }
     }
 
@@ -214,7 +244,7 @@ mod tests {
             "https://example.com./",
             "https://%65xample.com/",
         ] {
-            assert!(!validate(uri), "expected URI to fail: {uri}");
+            assert!(validate(uri).is_err(), "expected URI to fail: {uri}");
         }
     }
 
@@ -236,7 +266,7 @@ mod tests {
             "https://example.com/%0",
             "https://example.com/%gg",
         ] {
-            assert!(!validate(uri), "expected URI to fail: {uri:?}");
+            assert!(validate(uri).is_err(), "expected URI to fail: {uri:?}");
         }
     }
 
@@ -245,10 +275,10 @@ mod tests {
         let prefix = "https://example.com/";
         let at_limit = format!("{prefix}{}", "a".repeat(MAX_URI_BYTES - prefix.len()));
         assert_eq!(at_limit.len(), MAX_URI_BYTES);
-        assert!(validate(&at_limit));
+        assert!(validate(&at_limit).is_ok());
 
         let over = format!("{at_limit}a");
         assert_eq!(over.len(), MAX_URI_BYTES + 1);
-        assert!(!validate(&over));
+        assert!(validate(&over).is_err());
     }
 }

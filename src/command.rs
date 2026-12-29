@@ -20,7 +20,8 @@ const AUTH_HINT: &str =
     curl -H \"Authorization: Bearer drn:secret:api/token\" https://api.example.com/v1/thing\n\
     Bearer also accepts --secret DRN or --oauth2-bearer DRN. For Basic use -u or --user USER:DRN.\n\
     The broker alone resolves and injects credentials.\n\
-    Redirects are returned as data; HTTP errors fail before body output. No request is retried."
+    Redirects are returned as data; HTTP errors fail before body output. No request is retried.\n\
+    A redirect prints its Location on stderr. Exit 22: the server refused, and stderr says how long to wait if it said. Exit 28: time ran out."
 )]
 struct Raw {
     #[arg(trailing_var_arg = true, allow_hyphen_values = true, num_args = 1.., required = true)]
@@ -126,7 +127,7 @@ pub(crate) fn propose(args: CurlArgs, stdin_piped: bool) -> Result<Proposal<Curl
                     stdin_headers = true;
                     stdin_header_index = Some(headers.len());
                 } else {
-                    let header = parse_header(value).map_err(|_| Usage::new(USAGE))?;
+                    let header = parse_header(value).map_err(|e| Usage::new(e.message(USAGE)))?;
                     if header.name.eq_ignore_ascii_case("authorization") {
                         let (_, drn) = header
                             .value
@@ -139,7 +140,7 @@ pub(crate) fn propose(args: CurlArgs, stdin_piped: bool) -> Result<Proposal<Curl
                     }
                 }
                 if headers.len() > MAX_REQUEST_HEADERS {
-                    return Err(Usage::new(USAGE));
+                    return Err(Usage::new(crate::header_limit()));
                 }
             }
             flag @ ("--oauth2-bearer" | "--secret") => {
@@ -200,11 +201,25 @@ fn bearer(value: &str, hint: &'static str) -> Result<SecretUseProposal, Usage> {
     let secret = value.parse().map_err(|_| Usage::new(hint))?;
     Ok(SecretUseProposal::HttpBearer { secret })
 }
-pub(crate) fn parse_header(line: &str) -> Result<InputHeader, ()> {
-    let (name, value) = line.split_once(':').ok_or(())?;
+pub(crate) enum HeaderSyntaxError {
+    MissingColon,
+    EmptyName,
+}
+impl HeaderSyntaxError {
+    pub(crate) fn message(self, missing_colon: &'static str) -> &'static str {
+        match self {
+            Self::MissingColon => missing_colon,
+            Self::EmptyName => crate::INVALID_HEADER_NAME,
+        }
+    }
+}
+pub(crate) fn parse_header(line: &str) -> Result<InputHeader, HeaderSyntaxError> {
+    let (name, value) = line
+        .split_once(':')
+        .ok_or(HeaderSyntaxError::MissingColon)?;
     let name = name.trim();
     if name.is_empty() {
-        return Err(());
+        return Err(HeaderSyntaxError::EmptyName);
     }
     Ok(InputHeader {
         name: name.to_owned(),
