@@ -198,15 +198,36 @@ impl Capability for Get {
 }
 
 fn location_login(location: &str) -> Option<std::ops::Range<usize>> {
-    let (prefix, rest) = location.split_once("//")?;
-    // Only a leading // or scheme:// introduces an authority.
-    if !prefix.trim_ascii().is_empty()
-        && (!prefix.ends_with(':') || prefix.contains(['/', '?', '#']))
-    {
-        return None;
+    let url = location.trim_start_matches(|c| c <= ' ');
+    let (scheme, rest) = url
+        .split_once(':')
+        .filter(|(prefix, _)| !prefix.contains(['/', '\\', '?', '#']))
+        .unwrap_or(("", url));
+
+    // Browsers tolerate extra or mixed slashes and ignore tabs and newlines.
+    // Scan the original bytes so those controls stay visible in the diagnostic.
+    let mut start = location.len() - rest.len();
+    let mut slashes = 0;
+    for byte in rest.bytes() {
+        match byte {
+            b'/' | b'\\' => slashes += 1,
+            b'\t' | b'\r' | b'\n' => {}
+            _ => break,
+        }
+        start += 1;
     }
-    let authority = rest.split(['/', '?', '#']).next()?;
-    let start = prefix.len() + 2;
+    // HTTP(S) can also introduce a host with missing slashes. A lone
+    // leading slash on a relative destination is just a path.
+    if slashes < 2 {
+        let scheme = scheme
+            .bytes()
+            .filter(|b| !matches!(b, b'\t' | b'\r' | b'\n'))
+            .map(|b| b.to_ascii_lowercase());
+        if !scheme.clone().eq(*b"http") && !scheme.eq(*b"https") {
+            return None;
+        }
+    }
+    let authority = location[start..].split(['/', '\\', '?', '#']).next()?;
     Some(start..start + authority.rfind('@')?)
 }
 

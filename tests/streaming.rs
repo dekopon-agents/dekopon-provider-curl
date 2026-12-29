@@ -355,6 +355,51 @@ fn component_reports_redirects_once_and_preserves_stdout() -> support::TestResul
         ),
         (
             302,
+            Some("https:///fake-user:fake-pass@example.com/new"),
+            "curl: HTTP 302, not followed. Location: https:///[redacted]@example.com/new\n",
+        ),
+        (
+            302,
+            Some("///fake-user:fake-pass@example.com/new"),
+            "curl: HTTP 302, not followed. Location: ///[redacted]@example.com/new\n",
+        ),
+        (
+            302,
+            Some(r"https:\\fake-user:fake-pass@example.com\@name"),
+            "curl: HTTP 302, not followed. Location: https:\\\\[redacted]@example.com\\@name\n",
+        ),
+        (
+            302,
+            Some(r"/\fake-user:fake-pass@example.com/new"),
+            "curl: HTTP 302, not followed. Location: /\\[redacted]@example.com/new\n",
+        ),
+        (
+            302,
+            Some("/\t/fake-user:fake-pass@example.com/new"),
+            "curl: HTTP 302, not followed. Location: /�/[redacted]@example.com/new\n",
+        ),
+        (
+            302,
+            Some(&format!("/\t{long_login}")),
+            "curl: HTTP 302, not followed. Location: /�//[redacted]@example.com/new\n",
+        ),
+        (
+            302,
+            Some("https:/fake-user:fake-pass@example.com/new"),
+            "curl: HTTP 302, not followed. Location: https:/[redacted]@example.com/new\n",
+        ),
+        (
+            302,
+            Some("HT\tTP:fake-user:fake-pass@example.com/new"),
+            "curl: HTTP 302, not followed. Location: HT�TP:[redacted]@example.com/new\n",
+        ),
+        (
+            302,
+            Some("/@name"),
+            "curl: HTTP 302, not followed. Location: /@name\n",
+        ),
+        (
+            302,
             Some("../new/@path?key=value"),
             "curl: HTTP 302, not followed. Location: ../new/@path?[redacted]\n",
         ),
