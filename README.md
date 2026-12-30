@@ -9,7 +9,9 @@ you choose, which the agent never sees.
 These steps add it to Dekopon's [starter](https://github.com/dekopon-agents/dekopon#try-it). Run them in
 the directory `render.py` made.
 
-1. Download the plugin and check it.
+1. Choose one install method.
+
+   **Local file.** Download the plugin and check it.
 
    ```sh
    cd providers
@@ -21,17 +23,19 @@ the directory `render.py` made.
    cd ..
    ```
 
-   For a broker that stays up, [install](https://dekopon-agents.github.io/providers/ship/#install)
-   `ghcr.io/dekopon-agents/provider-curl` by digest instead, with
-   `providerSet: {lockPath: providers.lock.yaml, storePath: store}` in place of `providers:`.
-
-2. In `broker.yaml`, add this under `providers:`
+   In `broker.yaml`, add this under `providers:`
 
    ```yaml
      - providers/curl-provider.wasm
    ```
 
-   and this under `capabilities:`, with its indentation. List the hosts the agent may read.
+   **By digest.** The starter needs `cli-probe` in your set.
+   [Install](https://dekopon-agents.github.io/providers/ship/#install)
+   `ghcr.io/dekopon-agents/provider-curl` in your full `providers.yaml`.
+   In `broker.yaml`, replace the entire `providers:` list with
+   `providerSet: {lockPath: providers.lock.yaml, storePath: store}`.
+
+2. For either install, add this under `capabilities:` in `broker.yaml`. List the hosts the agent may read.
 
    ```yaml
      curl:
@@ -64,10 +68,21 @@ the directory `render.py` made.
    and nothing else. Change both: it can also run `curl`,
    starting with `curl --help`.
 
-5. Check the files, start the broker and the gateway as the starter shows, and ask.
+5. Check the local file install with
 
    ```sh
    dekopon-brokerd check broker.yaml
+   ```
+
+   For a digest install, check the full set in a private directory separate from the live store.
+
+   ```sh
+   dekopon-brokerd check broker.yaml --provider-set providers.yaml --store check-store
+   ```
+
+   Start the broker and the gateway as the starter shows, and ask.
+
+   ```sh
    dekopon-gatewayd fauxlack post --from alice --in dalice 'What does https://example.com/ say?'
    ```
 
