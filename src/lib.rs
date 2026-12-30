@@ -21,7 +21,7 @@ const USER_AGENT: &str = concat!(
     env!("CARGO_PKG_VERSION"),
     " (+https://github.com/dekopon-agents/dekopon-provider-curl)"
 );
-// Match the effective Pi GET/HEAD grant, not the broker's broader global ceiling.
+// The README's broker block grants the same. The broker's own ceiling is far higher.
 const MAX_RESPONSE_BYTES: usize = 262_144;
 const MAX_REQUEST_HEADERS: usize = 32;
 const MAX_HEADER_NAME_BYTES: usize = 64;
