@@ -6,8 +6,8 @@ you choose, which the agent never sees.
 
 ## Install
 
-These steps add it to Dekopon's [starter](https://github.com/dekopon-agents/dekopon#try-it). Run them in
-the directory `render.py` made.
+For Dekopon's [starter](https://github.com/dekopon-agents/dekopon#try-it), keep `cli-probe` and curl
+as local Wasm files. Run these steps in the directory `render.py` made.
 
 1. Download the plugin and check it.
 
@@ -21,17 +21,13 @@ the directory `render.py` made.
    cd ..
    ```
 
-   For a broker that stays up, [install](https://dekopon-agents.github.io/providers/ship/#install)
-   `ghcr.io/dekopon-agents/provider-curl` by digest instead, with
-   `providerSet: {lockPath: providers.lock.yaml, storePath: store}` in place of `providers:`.
-
-2. In `broker.yaml`, add this under `providers:`
+   In `broker.yaml`, add this under `providers:`
 
    ```yaml
      - providers/curl-provider.wasm
    ```
 
-   and this under `capabilities:`, with its indentation. List the hosts the agent may read.
+2. In `broker.yaml`, add this under `capabilities:`. List the hosts the agent may read.
 
    ```yaml
      curl:
@@ -64,12 +60,26 @@ the directory `render.py` made.
    and nothing else. Change both: it can also run `curl`,
    starting with `curl --help`.
 
-5. Check the files, start the broker and the gateway as the starter shows, and ask.
+5. Check the starter.
 
    ```sh
    dekopon-brokerd check broker.yaml
+   ```
+
+   Start the broker and the gateway as the starter shows, and ask.
+
+   ```sh
    dekopon-gatewayd fauxlack post --from alice --in dalice 'What does https://example.com/ say?'
    ```
+
+**If your broker already uses `providerSet`**, skip step 1 and
+[add](https://dekopon-agents.github.io/providers/ship/#install) `ghcr.io/dekopon-agents/provider-curl`
+by digest to your full `providers.yaml`. Apply the grants in steps 2 and 3 for your hosts, principal
+and agent. Check the set in a private directory separate from the live store.
+
+```sh
+dekopon-brokerd check broker.yaml --provider-set providers.yaml --store check-store
+```
 
 ## Only some paths of a host
 
